@@ -53,12 +53,19 @@ describe('the selection of the candidates of the runtime', () => {
 
 describe('the criterion of a busy port', () => {
   it('it recognises the error code PORT_BUSY', () => {
-    expect(isPortBusy('serial port COM3 is busy', 'PORT_BUSY')).toBe(true);
+    expect(isPortBusy('PORT_BUSY')).toBe(true);
   });
 
   it('it does not recognise another failure', () => {
-    expect(isPortBusy('adb: device offline')).toBe(false);
-    expect(isPortBusy('cannot connect', 'CONN_OPEN_FAILED')).toBe(false);
+    expect(isPortBusy('ADB_DEVICE_OFFLINE')).toBe(false);
+    expect(isPortBusy('CONN_OPEN_FAILED')).toBe(false);
+    expect(isPortBusy(undefined)).toBe(false);
+  });
+
+  it('the message does not decide anything — only the code does', () => {
+    // → The criterion used to read the **text** ("is busy") ✓ → one different
+    //   character and it was classified wrongly ✓ → it is the code now ✓.
+    expect(isPortBusy('CONN_OPEN_FAILED')).toBe(false);
   });
 });
 

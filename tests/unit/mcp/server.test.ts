@@ -2,7 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { McpServer } from '../../../src/main/mcp/server';
+import { McpServer, failureReasonOf, toolFailureEnvelope } from '../../../src/main/mcp/server';
+import type { McpHostDeps } from '../../../src/main/mcp/host';
+import { makeError, type AppErrorPayload } from '../../../src/shared/errors';
 import { PermissionStore } from '../../../src/main/permissions/policy';
 import { WorkflowRegistry } from '../../../src/main/workflows/registry';
 import { WorkflowService } from '../../../src/main/workflows/service';
@@ -136,36 +138,80 @@ function call(method: string, params?: unknown): Promise<Record<string, unknown>
 }
 
 
+/** **The host dependencies** ✓ (the read-side tools need a host to be listed** ✓) */
+function hostDeps(): McpHostDeps {
+  return {
+    pack: () => null,
+    readings: () => [],
+    history: () => [],
+    refreshTag: async () => undefined,
+    profiles: () => [],
+    capabilities: () => ({ exec: true, pty: false, files: true, exitCode: true }),
+    connected: () => false,
+    // **the connection of the current runtime** (**null when there is none**)
+    currentProfileId: () => null,
+    cards: () => [],
+    cardDir: () => null,
+    validateCard: () => ({
+      ok: true,
+      errors: [],
+      warnings: [],
+      resolved: { tags: [], actions: [], layout: null, missing_tags: [], missing_actions: [] },
+    }),
+    cardLog: () => [],
+    layout: () => ({ version: 3, units: [], density: 'comfortable', updatedAt: 0 }),
+    saveLayout: () => undefined,
+    actions: {} as never,
+  };
+}
+
 /** **a server with the host dependencies** (the read-side tools need a host to be listed) */
 function serverWithHost(): McpServer {
   return new McpServer({
     workflows: service,
     permissions: permissionsStore(),
     version: TEST_VERSION,
-    host: {
-      pack: () => null,
-      readings: () => [],
-      history: () => [],
-      refreshTag: async () => undefined,
-      profiles: () => [],
-      capabilities: () => ({ exec: true, pty: false, files: true, exitCode: true }),
-      connected: () => false,
-      // **the connection of the current runtime** (**null when there is none**)
-      currentProfileId: () => null,
-      cards: () => [],
-      cardDir: () => null,
-      validateCard: () => ({
-        ok: true,
-        errors: [],
-        warnings: [],
-        resolved: { tags: [], actions: [], layout: null, missing_tags: [], missing_actions: [] },
-      }),
-      cardLog: () => [],
-      layout: () => ({ version: 3, units: [], density: 'comfortable', updatedAt: 0 }),
-      saveLayout: () => undefined,
-      actions: {} as never,
+    host: hostDeps(),
+  });
+}
+
+/**
+ * **A server that collects the failures it reports** ✓ (the hook of the
+ * server options ✓).
+ *
+ * → **The main process wires the same hook once** ✓ (`src/main/index.ts` ✓) →
+ *   it records the failure in the error log ✓ and pushes it to the interface ✓.
+ */
+function collectingServer(): { server: McpServer; errors: AppErrorPayload[] } {
+  const errors: AppErrorPayload[] = [];
+  const server = new McpServer({
+    workflows: service,
+    permissions: permissionsStore(),
+    version: TEST_VERSION,
+    onError: (payload) => {
+      errors.push(payload);
     },
   });
+  return { server, errors };
+}
+
+/**
+ * **Calls a tool the way the agent does** ✓ (`tools/call` ✓) and gives the
+ * body back ✓ (**the text the agent reads** ✓).
+ */
+async function callTool(
+  mcp: McpServer,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<{ text: string; isError: boolean }> {
+  const res = (await mcp.handle({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name, arguments: args },
+  })) as { result?: { content?: { text?: string }[]; isError?: boolean } };
+  const content = res.result?.content ?? [];
+  return { text: content[0]?.text ?? '', isError: res.result?.isError === true };
 }
 
 describe('MCP · initialize', () => {
@@ -393,6 +439,187 @@ describe('MCP · the three workflow tools', () => {
     expect(dumped).not.toContain('inputs');
     expect(dumped).not.toContain('"role"');
     expect(dumped).not.toContain('audit_id');
+  });
+});
+
+describe('MCP · the failure envelope (the code behind the same body)', () => {
+  it('**a failing tool still answers `{ok:false, reason}`** ✓ (the contract §4 does not change ✓)', async () => {
+    const { server: mcp, errors } = collectingServer();
+    const { text } = await callTool(mcp, 'run_workflow', { id: 'nobody.run' });
+    const body = JSON.parse(text) as { ok?: boolean; reason?: string };
+    expect(body.ok).toBe(false);
+    expect(body.reason).toBe('not_found');
+    // → **the host knows about it** ✓ (that is what the envelope is for ✓)
+    expect(errors).toHaveLength(1);
+  });
+
+  it('**the body is the same with and without the hook** ✓ (the agent sees no difference ✓)', async () => {
+    const plain = await callTool(server(), 'run_workflow', { id: 'nobody.run' });
+    const hooked = await callTool(collectingServer().server, 'run_workflow', { id: 'nobody.run' });
+    expect(hooked.text).toBe(plain.text);
+  });
+
+  it('**the hook receives the envelope with the mapped code** ✓ (the reason goes through the one table ✓)', async () => {
+    const { server: mcp, errors } = collectingServer();
+    await callTool(mcp, 'run_workflow', { id: 'nobody.run' });
+    const payload = errors[0];
+    expect(payload.code).toBe('not_found');
+    // → **the original reason is never lost** ✓ (the design record §5 ✓)
+    expect(payload.detail?.['reason']).toBe('not_found');
+    expect(payload.detail?.['raw']).toContain('no such workflow pack');
+    expect(payload.detail?.['tool']).toBe('run_workflow');
+    expect(payload.retryable).toBe(false);
+    expect(typeof payload.at).toBe('number');
+  });
+
+  it('**a reason of the table is mapped to its code** ✓ (`invalid_params` → `IPC_INVALID_PAYLOAD` ✓)', async () => {
+    const { server: mcp, errors } = collectingServer();
+    await callTool(mcp, 'run_workflow', {});
+    const payload = errors[0];
+    expect(payload.code).toBe('IPC_INVALID_PAYLOAD');
+    expect(payload.detail?.['reason']).toBe('invalid_params');
+  });
+
+  it('**a reason nobody knows lands on `UNCLASSIFIED`** ✓ (**not** on `INTERNAL` ✓)', async () => {
+    const { server: mcp, errors } = collectingServer();
+    // → **no card tools are wired** ✓ → the tool answers `failed` ✓
+    const { text } = await callTool(mcp, 'install_card', { path: 'C:/nowhere' });
+    expect((JSON.parse(text) as { reason?: string }).reason).toBe('failed');
+    expect(errors[0].code).toBe('UNCLASSIFIED');
+    expect(errors[0].code).not.toBe('INTERNAL');
+  });
+
+  it('**a throwing hook does not change the answer of the tool** ✓', async () => {
+    const mcp = new McpServer({
+      workflows: service,
+      permissions: permissionsStore(),
+      version: TEST_VERSION,
+      onError: () => {
+        throw new Error('the reporter is broken');
+      },
+    });
+    const { text } = await callTool(mcp, 'run_workflow', { id: 'nobody.run' });
+    const body = JSON.parse(text) as { ok?: boolean; reason?: string };
+    expect(body.ok).toBe(false);
+    expect(body.reason).toBe('not_found');
+  });
+
+  it('**a tool that succeeded reports nothing** ✓', async () => {
+    const { server: mcp, errors } = collectingServer();
+    await callTool(mcp, 'list_workflows', {});
+    expect(errors).toHaveLength(0);
+  });
+
+  it('**a tool that answered `ok:false` without a reason is not a failure** ✓ (`validate_card` on an invalid card ✓)', async () => {
+    const errors: AppErrorPayload[] = [];
+    const mcp = new McpServer({
+      workflows: service,
+      permissions: permissionsStore(),
+      version: TEST_VERSION,
+      host: {
+        ...hostDeps(),
+        // → **the card does not validate** ✓ → the tool did its job ✓ → it is
+        //   not an error of the tool ✗
+        validateCard: () => ({
+          ok: false,
+          errors: [{ severity: 'error', rule: 1, path: 'manifest.json', message: 'the id is missing' }],
+          warnings: [],
+          resolved: { tags: [], actions: [], layout: null, missing_tags: [], missing_actions: [] },
+        }),
+      },
+      onError: (payload) => {
+        errors.push(payload);
+      },
+    });
+    const { text } = await callTool(mcp, 'validate_card', { path: 'C:/card' });
+    expect((JSON.parse(text) as { ok?: boolean }).ok).toBe(false);
+    expect(errors).toHaveLength(0);
+  });
+
+  it('**a thrown tool keeps its original reason in the envelope** ✓ (the body stays the closed vocabulary ✓)', async () => {
+    const errors: AppErrorPayload[] = [];
+    const mcp = new McpServer({
+      workflows: service,
+      permissions: permissionsStore(),
+      version: TEST_VERSION,
+      host: {
+        ...hostDeps(),
+        refreshTag: async () => {
+          // → **the reason of the layer** ✓ (`reasonOf` collapses it into
+          //   `failed` for the body ✓ — the original is the richer one ✓)
+          throw makeError('CONN_TIMEOUT', 'the round trip did not come back', {
+            detail: { reason: 'timeout' },
+          });
+        },
+      },
+      onError: (payload) => {
+        errors.push(payload);
+      },
+    });
+    const { text, isError } = await callTool(mcp, 'sample_tag', { name: 'cpu.temp', n: 1 });
+    const body = JSON.parse(text) as { ok?: boolean; reason?: string };
+    // → **the body does not change** ✓ (contract §4 ✓ — the closed reason vocabulary ✓)
+    expect(body.ok).toBe(false);
+    expect(body.reason).toBe('failed');
+    expect(isError).toBe(true);
+    // → **the original reason is in the envelope** ✓ (the code is the one
+    //   the layer reported ✓ — the **precise** one ✓ → the reason is only the
+    //   coarse shape ✓ → running it through the table would throw the
+    //   precise code away ✗).
+    expect(errors[0].code).toBe('CONN_TIMEOUT');
+    expect(errors[0].detail?.['reason']).toBe('timeout');
+  });
+});
+
+describe('MCP · the envelope of a failure (the pure mapping)', () => {
+  it('**the reasons of the table go to their code** ✓', () => {
+    expect(toolFailureEnvelope('not_found').code).toBe('not_found');
+    expect(toolFailureEnvelope('denied').code).toBe('denied');
+    expect(toolFailureEnvelope('timeout').code).toBe('timeout');
+    expect(toolFailureEnvelope('device_absent').code).toBe('device_absent');
+    expect(toolFailureEnvelope('invalid_params').code).toBe('IPC_INVALID_PAYLOAD');
+    expect(toolFailureEnvelope('busy').code).toBe('CONN_BUSY');
+  });
+
+  it('**a reason nobody knows lands on `UNCLASSIFIED`** ✓ (**not** on `INTERNAL` ✓)', () => {
+    expect(toolFailureEnvelope('quota_exceeded').code).toBe('UNCLASSIFIED');
+    expect(toolFailureEnvelope('unknown_method').code).toBe('UNCLASSIFIED');
+    expect(toolFailureEnvelope('something nobody has heard of').code).not.toBe('INTERNAL');
+  });
+
+  it('**the original reason goes into the detail** ✓ (the code alone does not say what the tool said ✓)', () => {
+    const payload = toolFailureEnvelope('out_of_domain', {
+      message: 'the value is not in the range of the tag',
+      tool: 'execute_action',
+    });
+    expect(payload.detail?.['reason']).toBe('out_of_domain');
+    expect(payload.detail?.['raw']).toBe('the value is not in the range of the tag');
+    expect(payload.detail?.['tool']).toBe('execute_action');
+    expect(payload.detail?.['source']).toBe('generic');
+    expect(payload.message).toBe('the value is not in the range of the tag');
+  });
+
+  it('**the code decides whether a retry can help** ✓ (the retryable codes are fixed ✓)', () => {
+    expect(toolFailureEnvelope('timeout').retryable).toBe(true);
+    expect(toolFailureEnvelope('device_absent').retryable).toBe(true);
+    expect(toolFailureEnvelope('not_found').retryable).toBe(false);
+    expect(toolFailureEnvelope('denied').retryable).toBe(false);
+  });
+
+  it('**a failure without a text still has a message** ✓ (the log needs one line ✓)', () => {
+    const payload = toolFailureEnvelope('failed', { tool: 'install_card' });
+    expect(payload.message).toContain('install_card');
+    expect(payload.message).toContain('failed');
+    expect(payload.detail?.['reason']).toBe('failed');
+  });
+
+  it('**a failure is `ok:false` *and* a reason** ✓ (a tool that answered `ok:false` without a reason did its job ✓)', () => {
+    expect(failureReasonOf({ ok: false, reason: 'not_found' })).toBe('not_found');
+    expect(failureReasonOf({ ok: false })).toBeUndefined();
+    expect(failureReasonOf({ ok: true, reason: 'not_found' })).toBeUndefined();
+    expect(failureReasonOf([{ ok: false, reason: 'not_found' }])).toBeUndefined();
+    expect(failureReasonOf('not_found')).toBeUndefined();
+    expect(failureReasonOf(null)).toBeUndefined();
   });
 });
 

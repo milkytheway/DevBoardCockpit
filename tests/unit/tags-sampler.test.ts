@@ -1,8 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import { TagSampler } from '../../src/main/tags/sampler';
+import { describe, it, expect, vi } from 'vitest';
+import { TagSampler, reasonForError } from '../../src/main/tags/sampler';
 import { TagStore } from '../../src/main/tags/store';
 import type { BoardPack } from '../../src/main/tags/schema';
 import type { ExecResult } from '../../src/main/hal/connection';
+import { AppError } from '../../src/shared/errors';
+import type { ErrorCode } from '../../src/shared/errors';
 
 /**
  * The sampler — it strings the first tasks together:
@@ -13,6 +15,32 @@ import type { ExecResult } from '../../src/main/hal/connection';
  * to the protocol, so the whole chain (except the talking to the board) can
  * be tested.
  */
+
+/**
+ * The codes that the sampler **produced** ✓ — every `AppError` it builds is
+ * written down here ✓.
+ *
+ * → Why this is watched: the reason `timeout` was **unreachable** before ✓
+ *   (nothing in the tag layer ever produced the code `CONN_TIMEOUT` ✓ →
+ *   the branch that waits for it could never come ✓) → so the timeout has
+ *   to **produce the code** ✓ — not only report the reason ✓.
+ */
+const madeCodes = vi.hoisted(() => [] as string[]);
+
+vi.mock('../../src/shared/errors', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/shared/errors')>();
+  return {
+    ...actual,
+    makeError: (
+      code: ErrorCode,
+      message: string,
+      extra?: Parameters<typeof actual.makeError>[2],
+    ): ReturnType<typeof actual.makeError> => {
+      madeCodes.push(code);
+      return actual.makeError(code, message, extra);
+    },
+  };
+});
 
 const PACK: BoardPack = {
   apiVersion: 'devboard/v1',
@@ -86,6 +114,13 @@ class FakeConnection {
   /** The whole round trip fails */
   failWith: Error | null = null;
   /**
+   * The round trip **times out** ✓ (the transport says so ✓ — fact G1:
+   * a timeout is always 124 ✓).
+   */
+  timedOut = false;
+  /** The hint of the transport ✓ (the fact it wants to be carried out ✓) */
+  hint: string | undefined = undefined;
+  /**
    * The keyword of the snippet that swallows the "end marker".
    *
    * It simulates "the board only answered half": the start marker arrived,
@@ -109,6 +144,17 @@ class FakeConnection {
   async exec(command: string): Promise<ExecResult> {
     this.commands.push(command);
     if (this.failWith) throw this.failWith;
+    // → **The deadline passed** ✓ (the transport says so ✓)
+    if (this.timedOut) {
+      return {
+        exitCode: 124,
+        stdout: '',
+        stderr: '',
+        durationMs: 5000,
+        timedOut: true,
+        ...(this.hint !== undefined ? { hint: this.hint } : {}),
+      };
+    }
 
     // The pair of "marker + snippet" is cut out of the command
     const re = /echo '(__DBCGS_[0-9a-f]+__)';([\s\S]*?); echo '(__DBCGE_[0-9a-f]+__)'/g;
@@ -274,14 +320,42 @@ describe('the sampler', () => {
   });
 
   it('a **timeout** is normalised to reason=timeout (fact G1: the uniform 124)', async () => {
+    // → **The transport says that the deadline passed** ✓ → that is the
+    //   real timeout ✓ (fact G1 ✓) → the reason is `timeout` ✓.
     const store = new TagStore();
     const conn = new FakeConnection();
-    conn.failWith = new Error('timeout');
+    conn.timedOut = true;
     const sampler = new TagSampler(PACK, conn, store);
 
     await sampler.sampleGroup('fast');
 
     expect(store.get('gpu.usage')!.reason).toBe('timeout');
+  });
+
+  it('**the timeout produces the code `CONN_TIMEOUT`** ✓ (**the branch is alive** ✓)', async () => {
+    // ── What this case defends against ──
+    //
+    // → The reason `timeout` was **unreachable** ✓ → nothing in the tag
+    //   layer ever produced the code `CONN_TIMEOUT` ✓ → the branch that
+    //   waits for it could never come ✓ → the contract's reason `timeout`
+    //   was a word without a producer ✗.
+    // → The fix: the timeout path **builds the error with the code** ✓ and
+    //   the reason follows the code ✓.
+    madeCodes.length = 0;
+    const store = new TagStore();
+    const conn = new FakeConnection();
+    conn.timedOut = true;
+    conn.hint = 'the reply was swallowed by another program';
+    const sampler = new TagSampler(PACK, conn, store);
+
+    await sampler.sampleGroup('fast');
+
+    // → **The code exists** ✓ → the branch can come ✓
+    expect(madeCodes).toContain('CONN_TIMEOUT');
+    expect(store.get('gpu.usage')!.reason).toBe('timeout');
+    // → **The hint of the transport is carried out** ✓ (it is the raw fact ✓
+    //   · the code is the handle ✓)
+    expect(store.get('gpu.usage')!.detail).toContain('swallowed by another program');
   });
 
   it('the first reading of proc_stat **is pending**, only the second one has a value', async () => {
@@ -386,5 +460,42 @@ describe('the sampler', () => {
   it('an unknown group **reports an error**, it does not silently do nothing', async () => {
     const sampler = new TagSampler(PACK, new FakeConnection(), new TagStore());
     await expect(sampler.sampleGroup('nosuch')).rejects.toThrow(/nosuch/);
+  });
+});
+
+/**
+ * **The reason of a failed round trip — the code decides ✓** (the design
+ * record §3.2 ✓ · §11 ✓: "no guessing a reason from the prose" ✓).
+ *
+ * ── What this case defends against ──
+ *
+ * → The criterion used to read the **message** ✓ (`/timeout|timed out/i` ✓)
+ *   → one word of the wording was enough to classify a failure wrongly ✓
+ *   → and the code that the contract names (`CONN_TIMEOUT` ✓) was never
+ *   produced at all ✓ → the reason `timeout` was unreachable ✗.
+ * → Now: **the code decides ✓** and the message decides nothing ✓.
+ */
+describe('the reason of a failed round trip · **the code decides** ✓', () => {
+  it('`CONN_TIMEOUT` → the reason `timeout` ✓', () => {
+    expect(reasonForError(new AppError('CONN_TIMEOUT', 'the deadline passed'))).toBe('timeout');
+  });
+
+  it('`CONN_CLOSED` → the reason `service_down` ✓', () => {
+    expect(reasonForError(new AppError('CONN_CLOSED', 'the link broke'))).toBe('service_down');
+  });
+
+  it('**the message decides nothing** ✓ (**a text that says "timed out" is still not a timeout** ✓)', () => {
+    // → **The guard against the regression** ✓ → the old criterion matched
+    //   this text ✓ → the failure was reported as a timeout ✓ → the wrong
+    //   fault ✗.
+    expect(reasonForError(new AppError('CONN_OPEN_FAILED', 'the request timed out'))).toBe(
+      'service_down',
+    );
+    expect(reasonForError(new Error('the request timed out'))).toBe('service_down');
+  });
+
+  it('**an error without a code is not a timeout** ✓ (**the code space is closed** ✓)', () => {
+    expect(reasonForError(new Error('the transport broke'))).toBe('service_down');
+    expect(reasonForError('a string is not an error')).toBe('service_down');
   });
 });

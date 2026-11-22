@@ -272,7 +272,9 @@ export const ROLE_FACTS = ['host', 'port', 'user', 'profile_id'] as const;
 
 function fail(message: string, source: string, detail?: unknown): never {
   throw makeError('IPC_INVALID_PAYLOAD', message, {
-    detail: { source, ...(detail === undefined ? {} : { detail }) },
+    // → `source` is the **discriminator** of the detail ✓ → the file the
+    //   workflow pack came from is the **target** ✓.
+    detail: { ...(detail === undefined ? {} : { detail }), source: 'generic', target: source },
   });
 }
 

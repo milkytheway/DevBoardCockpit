@@ -29,6 +29,19 @@ export interface HostKeyStore {
   remember(host: string, port: number, key: string): void;
 }
 
+/**
+ * The fingerprint of a host key.
+ *
+ * → The store keeps **one representation** ✓ and the comparison is between
+ *   two of them ✓ → the representation is named in **one place** ✓.
+ * → It used to live in the verifier of `ssh.ts` ✓ → the store and the
+ *   verifier could have drifted apart ✗ → and a drifted comparison accepts a
+ *   host it should refuse ✗ (the whole point of the store ✓).
+ */
+export function hostKeyFingerprint(key: Buffer): string {
+  return key.toString('base64');
+}
+
 interface HostKeyFile {
   [key: string]: string;
 }

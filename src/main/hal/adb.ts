@@ -1,15 +1,16 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
-import { makeError } from '../../shared/errors';
+import { makeError, type ErrorCode, type ErrorDetail } from '../../shared/errors';
 import type { FileEntry } from '../../shared/ipc-contract';
 import type { SessionLog } from '../logging/session-log';
 import type { ConnectionProfile } from '../profiles/schema';
-import { runProcess } from '../util/spawn';
+import { runProcess, type SpawnResult } from '../util/spawn';
 import { quotePath } from '../util/shell-quote';
 import { parseLsLines } from '../util/ls-output';
 import { Session } from './session';
 import { terminalEnvScript } from './session-env';
 import type { ConnectionCapabilities, Connection, ExecOptions, ExecResult } from './connection';
+import { connectionScope } from './connection';
 import { capabilitiesFor, transportDefaults } from './capabilities';
 
 /**
@@ -68,6 +69,15 @@ interface DeviceRow {
 }
 
 /**
+ * The words the adb server prints when it does not match this client.
+ *
+ * → It is **one literal line** ✓ (`adb server version (41) doesn't match this
+ *   client (40); killing...` ✓) → it is recognised by these words ✓ and not
+ *   by guessing what it means ✓.
+ */
+const SERVER_MISMATCH_MARK = "doesn't match this client";
+
+/**
  * Parse the output of `adb devices`.
  *
  * Two kinds of **rows that are not device rows** are filtered out:
@@ -75,6 +85,12 @@ interface DeviceRow {
  * - **daemon noise** such as `* daemon not running; starting now at tcp:5037`
  *   — it is not a device, and letting it into the states turns the error
  *   message into noise (the opposite of an operations black hole).
+ *
+ * → **The server mismatch line is daemon noise as well** ✓ (`adb server
+ *   version (41) doesn't match this client (40); killing...` ✓) → without
+ *   this filter it would become a device row named `adb` ✓ → the list of the
+ *   devices would carry a board that does not exist ✗ (and the state of that
+ *   phantom board would be `server` ✗ → `UNCLASSIFIED` ✗).
  */
 function parseDeviceRows(stdout: string): DeviceRow[] {
   const rows: DeviceRow[] = [];
@@ -83,6 +99,7 @@ function parseDeviceRows(stdout: string): DeviceRow[] {
     if (line.length === 0) continue;
     if (line.startsWith('List of devices')) continue;
     if (line.startsWith('*')) continue;
+    if (line.includes(SERVER_MISMATCH_MARK)) continue;
     const parts = line.split(/\s+/);
     const serial = parts[0] ?? '';
     if (serial.length === 0) continue;
@@ -92,9 +109,113 @@ function parseDeviceRows(stdout: string): DeviceRow[] {
   return rows;
 }
 
+/**
+ * The line that says the adb server does not match this client.
+ *
+ * → The built-in adb talks to an **older server** that another program
+ *   (Android Studio) started ✓ → adb kills that server and starts its own ✓
+ *   → the user sees **"Android Studio's adb restarts for no visible reason"**
+ *   ✓ (the phenomenon in the field ✓).
+ * → The line is **a transcription, not a diagnosis** ✓ — this software does
+ *   not say *why* the server is old ✓ — but it has to be **findable** ✓ (the
+ *   design record §6.2 ✓): it stays in `raw` ✓ **and** it gets a field of its
+ *   own ✓ so that nobody has to grep the raw text to find it ✓.
+ *
+ * → adb prints the line on **stderr** ✓ (in the field ✓) → both streams are
+ *   searched ✓.
+ *
+ * @param text the output of adb (stdout or stderr)
+ * @returns the line **as adb printed it** ✓ — `undefined` when adb did not
+ *   print it ✓
+ */
+export function adbServerMismatch(text: string | undefined): string | undefined {
+  if (!text) return undefined;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line.includes(SERVER_MISMATCH_MARK)) continue;
+    // **The daemon marks its noise with a leading `*`** ✓ → the marker is not
+    // part of the line ✓ → the field reads the same whether adb printed the
+    // marker or not ✓ (the raw output keeps it either way ✓).
+    return line.startsWith('*') ? line.replace(/^\*\s*/, '') : line;
+  }
+  return undefined;
+}
+
+/**
+ * The code of a state that `adb devices` reports.
+ *
+ * → The classification is made on **what the tool printed** ✓ and on nothing
+ *   else ✓ (no serial ✓ no profile ✓ no environment ✓) → the same state
+ *   always gets the same code ✓ — that is what makes the code usable as a
+ *   handle ✓ (an agent branches on it ✓).
+ *
+ * | The state | The code |
+ * |---|---|
+ * | `device` | `null` — the happy path ✓ (the caller accepts it ✓) |
+ * | `offline` | `ADB_DEVICE_OFFLINE` — the board is there but not talking ✓ |
+ * | `unauthorized` | `ADB_DEVICE_UNAUTHORIZED` — a human has to say yes ✓ |
+ * | `no permissions (…)` | `denied` — a permission refusal ✓ (the contract's own name ✓) |
+ * | anything else | `UNCLASSIFIED` — the tool reported a fact this software does not classify ✓ |
+ *
+ * → **The input is the whole state text** ✓ — not its first word ✓ — because
+ *   `no permissions (user in plugdev group)` is cut in two by the first space
+ *   ✓ and the piece `no` says nothing ✓ (the refusal is in the whole text
+ *   ✓).
+ *
+ * @param state the state column of the row — everything after the serial
+ * @returns the code — `null` for the happy path ✓
+ */
+export function adbStateCode(state: string): ErrorCode | null {
+  const text = state.trim();
+  if (text === 'device') return null;
+  if (text.startsWith('offline')) return 'ADB_DEVICE_OFFLINE';
+  if (text.startsWith('unauthorized')) return 'ADB_DEVICE_UNAUTHORIZED';
+  if (text.startsWith('no permissions')) return 'denied';
+  return 'UNCLASSIFIED';
+}
+
+/**
+ * The code of the first board that is not in the device state **and** whose
+ * state this software classifies.
+ *
+ * → **An unclassified state does not hide a classified one** ✓ — a list of
+ *   `bootloader` and `offline` is reported as `ADB_DEVICE_OFFLINE` ✓ (the
+ *   offline board is the one that matters ✓) — and when nothing is classified
+ *   the answer is `UNCLASSIFIED` ✓ (the raw states stay in the detail ✓).
+ */
+function classifyDeviceRows(rows: DeviceRow[]): ErrorCode {
+  for (const row of rows) {
+    const code = adbStateCode(row.stateText);
+    if (code !== null && code !== 'UNCLASSIFIED') return code;
+  }
+  return 'UNCLASSIFIED';
+}
+
+/**
+ * Is this the spawn error of an executable that does not exist?
+ *
+ * → `node:child_process` reports a missing executable with the **code** of
+ *   the operating system (`ENOENT` ✓) — and not with prose ✓ → the
+ *   classification is made on the code ✓ (the same rule as the serial line
+ *   ✓ which reads the Win32 code ✓ and not the message ✓).
+ */
+function isMissingExecutable(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  return (err as { code?: unknown }).code === 'ENOENT';
+}
+
 export interface AdbConnectionOptions {
   /** Path of the adb executable. Defaults to 'adb' (found on PATH) */
   adbPath?: string;
+  /**
+   * **The chain of the resolution** ✓ (which adb was used ✓ · which ones were
+   *   rejected and why ✓).
+   *
+   * → It goes into the detail of **every** failure of this connection ✓ (the
+   *   design record §6.2 ✓) → without it the agent cannot tell that the
+   *   adb the person configured was not the one that ran ✗.
+   */
+  adbDetail?: ErrorDetail;
   /** Entry point for running adb, a fake implementation for tests */
   runner?: typeof runProcess;
   /**
@@ -114,6 +235,8 @@ export class AdbConnection implements Connection {
   readonly transport = 'adb' as const;
 
   private readonly adbPath: string;
+  /** The chain of the resolution ✓ (it goes into every failure ✓) */
+  private readonly adbDetail: ErrorDetail | undefined;
   private readonly runner: typeof runProcess;
   private readonly spawnFn: typeof spawn;
   private opened = false;
@@ -125,6 +248,7 @@ export class AdbConnection implements Connection {
   ) {
     this.id = profile.id;
     this.adbPath = opts.adbPath ?? 'adb';
+    this.adbDetail = opts.adbDetail;
     this.runner = opts.runner ?? runProcess;
     this.spawnFn = opts.spawn ?? spawn;
   }
@@ -142,6 +266,18 @@ export class AdbConnection implements Connection {
    **not authorised**, or the board is **offline**. So the error message
    * carries the raw state string.
    *
+   * → **And the failure lands on a stable code** ✓ — the tool is not there
+   *   (`ADB_TOOL_MISSING` ✓), the board is not in the list (`device_absent`
+   *   ✓), the board is offline (`ADB_DEVICE_OFFLINE` ✓), the board is not
+   *   authorised (`ADB_DEVICE_UNAUTHORIZED` ✓), the permission was refused
+   *   (`denied` ✓) — a code an agent can branch on ✓ (the design record
+   *   §3.4 ✓).
+   *
+   * → **The code does not depend on whether the profile pins a serial** ✓ —
+   *   the state of the board decides ✓ and not the way the board is named ✓
+   *   (the same offline board gets the same code either way ✓ — a code that
+   *   changes with the configuration is not a handle ✗).
+   *
    * **When the profile pins a serial, only that board is accepted**
    * (Fact A7): `adb devices` lists **all** devices (`-s` does not filter it),
    * so a criterion like "is any one of them a device" would let an
@@ -150,39 +286,128 @@ export class AdbConnection implements Connection {
    * away from the cause**. Here the match is exact, by serial.
    */
   async open(): Promise<void> {
-    const result = await this.runner(this.adbPath, adbArgs(this.profile, ['devices']));
+    const serial = profileSerial(this.profile);
+
+    let result: SpawnResult;
+    try {
+      result = await this.runner(this.adbPath, adbArgs(this.profile, ['devices']));
+    } catch (err) {
+      // **The adb executable could not be started** ✓ — the runner rejects
+      // with the spawn error ✓ and that error carries the code of the
+      // operating system ✓ (`ENOENT` ✓) → the classification is made on the
+      // code ✓ and not on prose ✗.
+      if (isMissingExecutable(err)) {
+        throw makeError('ADB_TOOL_MISSING', `the adb executable cannot be started: ${this.adbPath}`, {
+          detail: {
+            source: 'adb',
+            ...(this.adbDetail ?? {}),
+            scope: connectionScope(this.profile),
+            target: this.adbPath,
+            rawCode: 'ENOENT',
+            // The tool said nothing about any device ✓ — what it did say is
+            // the spawn error itself ✓.
+            raw: err instanceof Error ? err.message : String(err),
+            ...(serial === undefined ? {} : { serial }),
+          },
+        });
+      }
+      // **Every other failure of the runner is passed on unchanged** ✓ — the
+      // tool may well be there ✓ and the *command* may have failed ✓ (that
+      // is a different fact ✓ and it has its own code ✓).
+      throw err;
+    }
+
     const out = result.stdout;
 
     const rows = parseDeviceRows(out);
-    const serial = profileSerial(this.profile);
+    const devices = rows.map((r) => r.serial);
+    const states = rows.map((r) => r.stateText);
+    // **The server mismatch is a transcription** ✓ — the line stays in `raw`
+    // ✓ and it gets a field of its own ✓ so that "Android Studio's adb
+    // restarts for no visible reason" has a paper trail ✓ (the design
+    // record §6.2 ✓).
+    const serverMismatch = adbServerMismatch(out) ?? adbServerMismatch(result.stderr);
 
     if (serial !== undefined) {
       // A board is pinned: accept only this row
       const row = rows.find((r) => r.serial === serial);
       if (!row) {
-        const present = rows.map((r) => r.serial);
-        const detail = present.length > 0 ? present.join(', ') : '(no device)';
+        const listed = devices.length > 0 ? devices.join(', ') : '(no device)';
         throw makeError(
-          'CONN_OPEN_FAILED',
-          `the serial pinned by the profile is not in the adb devices list: ${serial} (the current devices: ${detail})`,
-          { detail: { serial, present, raw: out } },
+          'device_absent',
+          `the serial pinned by the profile is not in the adb devices list: ${serial} (the current devices: ${listed})`,
+          {
+            detail: {
+              source: 'adb',
+              ...(this.adbDetail ?? {}),
+              scope: connectionScope(this.profile),
+              serial,
+              devices,
+              // `devices` is the name the envelope contract uses ✓ · `present`
+              // is the older name of the same list ✓ — it stays so that the
+              // readers of the old detail keep working ✓.
+              present: devices,
+              raw: out,
+              ...(serverMismatch === undefined ? {} : { serverMismatch }),
+            },
+          },
         );
       }
       if (row.state !== 'device') {
+        // **The state decides the code** ✓ — `offline` ✓ `unauthorized` ✓
+        // `no permissions (…)` ✓ — and a state this software does not
+        // classify is `UNCLASSIFIED` ✓ (the raw state stays in the detail
+        // ✓).
+        const code = adbStateCode(row.stateText) ?? 'UNCLASSIFIED';
         throw makeError(
-          'CONN_OPEN_FAILED',
+          code,
           `the device ${serial} pinned by the profile is in the state "${row.stateText}", not device`,
-          { detail: { serial, state: row.state, stateText: row.stateText, raw: out } },
+          {
+            detail: {
+              source: 'adb',
+              ...(this.adbDetail ?? {}),
+              scope: connectionScope(this.profile),
+              serial,
+              state: row.state,
+              stateText: row.stateText,
+              devices,
+              raw: out,
+              ...(serverMismatch === undefined ? {} : { serverMismatch }),
+            },
+          },
         );
       }
     } else {
       // No board is pinned: the old behaviour — at least one of them is in the device state
       const connected = rows.filter((r) => r.state === 'device');
       if (connected.length === 0) {
-        const states = rows.map((r) => r.stateText);
-        const detail = states.length > 0 ? states.join(', ') : '(no device)';
-        throw makeError('CONN_OPEN_FAILED', `adb has no device in the device state: ${detail}`, {
-          detail: { states, raw: out },
+        if (rows.length === 0) {
+          // **The list is empty** ✓ — no board is plugged in ✓ → the board
+          // is not there ✓ (the contract's own name ✓ — and it is retryable
+          // ✓: the board may be plugged back in ✓).
+          throw makeError('device_absent', 'adb lists no device at all (the adb devices list is empty)', {
+            detail: {
+              source: 'adb',
+              ...(this.adbDetail ?? {}),
+              scope: connectionScope(this.profile),
+              devices,
+              raw: out,
+              ...(serverMismatch === undefined ? {} : { serverMismatch }),
+            },
+          });
+        }
+        const code = classifyDeviceRows(rows);
+        const listed = states.length > 0 ? states.join(', ') : '(no device)';
+        throw makeError(code, `adb has no device in the device state: ${listed}`, {
+          detail: {
+            source: 'adb',
+            ...(this.adbDetail ?? {}),
+            scope: connectionScope(this.profile),
+            states,
+            devices,
+            raw: out,
+            ...(serverMismatch === undefined ? {} : { serverMismatch }),
+          },
         });
       }
     }

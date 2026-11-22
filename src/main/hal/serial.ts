@@ -1,10 +1,12 @@
 import { StringDecoder } from 'node:string_decoder';
-import { makeError } from '../../shared/errors';
+import { makeError, type ErrorDetail } from '../../shared/errors';
 import type { SessionLog } from '../logging/session-log';
 import type { ConnectionProfile } from '../profiles/schema';
 import { buildMarker, extractMarkerOutput, Session, TIMEOUT_EXIT_CODE } from './session';
 import { capabilitiesFor, transportDefaults } from './capabilities';
+import { classifySerialOpenError } from './serial-errors';
 import type { ConnectionCapabilities, Connection, ExecResult, FileEntry, ExecOptions } from './connection';
+import { connectionScope } from './connection';
 
 /**
  * The serial transport.
@@ -200,17 +202,42 @@ export class SerialConnection implements Connection {
     try {
       this.port = await this.portFactory({ path: String(port), baudRate });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const code = (err as { code?: string } | undefined)?.code;
-      const busy = code === 'EBUSY' || /busy|denied/i.test(message);
-      if (busy) {
+      // → The failure is classified by the **code the tool reported** ✓
+      //   (the binding layer hands over no code of its own on Windows ✓ →
+      //   it hands over the text of its own switch over GetLastError() ✓ →
+      //   `classifySerialOpenError` transcribes it ✓).
+      // → **The old criterion was `/busy|denied/i`** ✓ → that matched a
+      //   *sentence* ✓ → and it **missed the sharing violation** ✓ (Win32 32
+      //   ✓ = "another program holds the port" ✓ → the most common cause ✓)
+      //   → the raw text of the tool is now in the detail ✓.
+      const classification = classifySerialOpenError(err);
+      const portName = String(port);
+      const detail: ErrorDetail = {
+        source: 'serial',
+        port: portName,
+        ...(classification.rawCode !== undefined ? { rawCode: classification.rawCode } : {}),
+        ...(classification.raw !== undefined ? { raw: classification.raw } : {}),
+      };
+      if (classification.failure === 'port-not-found') {
+        throw makeError(
+          classification.code,
+          `cannot open serial port ${portName}: the port does not exist`,
+          { detail, scope: connectionScope(this.profile) },
+        );
+      }
+      if (classification.failure === 'busy') {
         // RF-5: name the port that is busy instead of a vague "open failed"
-        throw makeError('PORT_BUSY', `serial port ${String(port)} is busy`, {
-          detail: { port: String(port) },
+        throw makeError(classification.code, `serial port ${portName} is busy`, {
+          detail,
+          scope: connectionScope(this.profile),
         });
       }
-      throw makeError('CONN_OPEN_FAILED', `cannot open serial port ${String(port)}`, {
-        detail: { port: String(port), cause: message },
+      // → The tool reported something this software does not classify ✓ →
+      //   the code says exactly that ✓ → **the raw message is in the detail**
+      //   ✓ → nobody has to guess what it meant ✓.
+      throw makeError(classification.code, `cannot open serial port ${portName}`, {
+        detail,
+        scope: connectionScope(this.profile),
       });
     }
 

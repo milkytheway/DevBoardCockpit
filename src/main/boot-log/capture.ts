@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import type { Connection } from '../hal/connection';
 import type { ConnectionProfile } from '../profiles/schema';
 import { deviceKeyOf } from '../profiles/schema';
+import { makeError } from '../../shared/errors';
 
 export interface BootLogCaptureResult {
   ok: true;
@@ -66,12 +67,16 @@ export class BootLogCapture {
   }
 
   async capture(): Promise<BootLogCaptureResult> {
-    if (this.active) throw new Error('boot_log_busy');
+    // → **The codes are stable** ✓ (a string that pretends to be a code ✓
+    //   is a second dialect ✗) → the caller branches on the code ✓.
+    if (this.active) throw makeError('CONN_BUSY', 'another boot log capture is still running');
     this.active = true;
     const startedAt = this.now();
     try {
       const key = this.opts.currentDeviceKey();
-      if (key === null) throw new Error('board_not_connected');
+      if (key === null) {
+        throw makeError('device_absent', 'no board is connected right now');
+      }
       const synthetic = this.opts.syntheticForDevice?.(key) ?? null;
       if (synthetic !== null) {
         await sleep(180);
@@ -84,7 +89,9 @@ export class BootLogCapture {
           (profile) =>
             deviceKeyOf(profile) === key && profile.transport === 'serial',
         );
-      if (serialProfile === undefined) throw new Error('serial_not_configured');
+      if (serialProfile === undefined) {
+        throw makeError('SERIAL_PORT_NOT_FOUND', 'this board has no serial connection');
+      }
 
       const connection = await this.opts.createConnection(serialProfile);
       try {
@@ -94,7 +101,9 @@ export class BootLogCapture {
           { timeoutMs: 30_000 },
         );
         const text = trimSerialBootLog(result.stdout);
-        if (text.length === 0) throw new Error('boot_log_empty');
+        if (text.length === 0) {
+          throw makeError('device_absent', 'the board answered, but the boot log is empty');
+        }
         return this.persist(text, startedAt);
       } finally {
         await connection.close().catch(() => undefined);

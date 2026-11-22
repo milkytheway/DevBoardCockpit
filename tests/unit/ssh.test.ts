@@ -1,5 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
-import { sshCapabilities, sshArgs, sshOpenError, SshConnection } from '../../src/main/hal/ssh';
+import {
+  sshCapabilities,
+  sshArgs,
+  sshOpenError,
+  sshHostKeyMismatchError,
+  classifySshFailure,
+  SshConnection,
+  type SshFailure,
+} from '../../src/main/hal/ssh';
 import { MemoryHostKeyStore } from '../../src/main/hal/host-keys';
 
 describe('sshCapabilities', () => {
@@ -533,6 +541,296 @@ describe('the failure of an ssh connection', () => {
 });
 
 /**
+ * **The classification reads the facts ssh2 reports** ✓ — the `level` first ✓
+ * · the DISCONNECT reason second ✓ — **never the message** ✓.
+ *
+ * → The defect this replaces ✗: the old code matched the **prose** ✓
+ *   (`/host verification/i` ✓ `/authentication/i` ✓) → a sentence that says
+ *   "authentication" made a **socket** failure look like a refused
+ *   credential ✗ → the user was sent to the wrong problem ✗ (and the
+ *   languages of the library are not ours ✗ → the sentences change ✗).
+ */
+describe('the classification of an ssh failure', () => {
+  const opts = { host: '192.168.5.100', port: 22, username: 'root' };
+
+  /** An error as ssh2 reports it for a socket / handshake / authentication failure */
+  const levelError = (level: string, message = 'the tool said this'): SshFailure =>
+    Object.assign(new Error(message), { level });
+
+  /**
+   * An error as ssh2 reports it for a DISCONNECT ✓.
+   *
+   * → **There is no `level`** ✓ and the `code` **is the reason** ✓ — a
+   *   **number** ✓ (`node_modules/ssh2/lib/client.js` ✓ the DISCONNECT
+   *   handler ✓).
+   */
+  const disconnectError = (reason: number, message = 'the other side disconnected'): SshFailure =>
+    Object.assign(new Error(message), { code: reason });
+
+  /* ── the rows of the level table ── */
+
+  it('the level client-authentication without a credential → SSH_AUTH_NO_CREDENTIAL', () => {
+    expect(classifySshFailure(levelError('client-authentication'), 'none')).toBe(
+      'SSH_AUTH_NO_CREDENTIAL',
+    );
+  });
+
+  it('the level client-authentication with a private key → SSH_AUTH_REJECTED', () => {
+    expect(classifySshFailure(levelError('client-authentication'), 'key')).toBe('SSH_AUTH_REJECTED');
+  });
+
+  it('the level client-authentication with a password → SSH_AUTH_REJECTED', () => {
+    expect(classifySshFailure(levelError('client-authentication'), 'password')).toBe(
+      'SSH_AUTH_REJECTED',
+    );
+  });
+
+  it('the level client-socket → SSH_HOST_UNREACHABLE (and it is retryable)', () => {
+    const err = sshOpenError(levelError('client-socket', 'connect ECONNREFUSED'), opts, 'key');
+    expect(err.code).toBe('SSH_HOST_UNREACHABLE');
+    // → **The host may come back** ✓ → retrying can help ✓
+    expect(err.retryable).toBe(true);
+  });
+
+  it('the level client-dns → SSH_HOST_UNREACHABLE', () => {
+    expect(
+      classifySshFailure(
+        levelError('client-dns', "Error while looking up A address for 'h': getaddrinfo ENOTFOUND h"),
+        'key',
+      ),
+    ).toBe('SSH_HOST_UNREACHABLE');
+  });
+
+  it('the level client-timeout → CONN_TIMEOUT', () => {
+    expect(
+      classifySshFailure(levelError('client-timeout', 'Timed out while waiting for handshake'), 'key'),
+    ).toBe('CONN_TIMEOUT');
+  });
+
+  it('the level agent → UNCLASSIFIED', () => {
+    expect(classifySshFailure(levelError('agent', 'agent refused operation'), 'key')).toBe(
+      'UNCLASSIFIED',
+    );
+  });
+
+  it('the level handshake → UNCLASSIFIED', () => {
+    expect(
+      classifySshFailure(levelError('handshake', 'Handshake failed: kex: negotiation failed'), 'key'),
+    ).toBe('UNCLASSIFIED');
+  });
+
+  /* ── the rows of the DISCONNECT table ── */
+
+  it('the DISCONNECT reason 9 (HOST_KEY_NOT_VERIFIABLE) → SSH_HOST_KEY_MISMATCH', () => {
+    expect(classifySshFailure(disconnectError(9, 'HOST_KEY_NOT_VERIFIABLE'), 'key')).toBe(
+      'SSH_HOST_KEY_MISMATCH',
+    );
+  });
+
+  it('the DISCONNECT reason 13 (AUTH_CANCELED_BY_USER) → SSH_AUTH_REJECTED', () => {
+    expect(classifySshFailure(disconnectError(13, 'AUTH_CANCELED_BY_USER'), 'key')).toBe(
+      'SSH_AUTH_REJECTED',
+    );
+  });
+
+  it('the DISCONNECT reason 14 (NO_MORE_AUTH_METHODS_AVAILABLE) → SSH_AUTH_REJECTED', () => {
+    expect(classifySshFailure(disconnectError(14, 'NO_MORE_AUTH_METHODS_AVAILABLE'), 'key')).toBe(
+      'SSH_AUTH_REJECTED',
+    );
+  });
+
+  it('the DISCONNECT reason 10 (CONNECTION_LOST) → CONN_CLOSED', () => {
+    expect(classifySshFailure(disconnectError(10, 'CONNECTION_LOST'), 'key')).toBe('CONN_CLOSED');
+  });
+
+  it('a DISCONNECT reason without a code of its own → UNCLASSIFIED (and the reason stays in the detail)', () => {
+    const err = sshOpenError(disconnectError(3, 'KEY_EXCHANGE_FAILED'), opts, 'key');
+    expect(err.code).toBe('UNCLASSIFIED');
+    expect(err.detail?.rawCode).toBe(3);
+  });
+
+  /* ── the guard against the regression the design record is about ── */
+
+  it('the message cannot talk the classification into another code', () => {
+    // → A message that says "authentication" ✓ but a level that says
+    //   "socket" ✓ → **the level wins** ✓ (the old code matched the prose ✗
+    //   → the socket failure became a refused credential ✗ → the user was
+    //   sent to the wrong problem ✗).
+    const err = sshOpenError(
+      levelError('client-socket', 'connect ECONNREFUSED: authentication failed'),
+      opts,
+      'key',
+    );
+    expect(err.code).toBe('SSH_HOST_UNREACHABLE');
+  });
+
+  it('two different messages with the same level give the same code', () => {
+    const first = sshOpenError(
+      levelError('client-authentication', 'All configured authentication methods failed'),
+      opts,
+      'key',
+    );
+    const second = sshOpenError(
+      levelError('client-authentication', 'Handshake failed: kex: negotiation failed'),
+      opts,
+      'key',
+    );
+    expect(first.code).toBe(second.code);
+    expect(first.code).toBe('SSH_AUTH_REJECTED');
+  });
+
+  it('a message that mentions the host key does not make it a host key mismatch (that one is our own judgement)', () => {
+    // → The refusal of the host key is judged **where it happens** ✓ (in the
+    //   verifier ✓) → the prose of the library may not claim it ✗.
+    const err = sshOpenError(levelError('handshake', 'Host denied (verification failed)'), opts, 'key');
+    expect(err.code).toBe('UNCLASSIFIED');
+  });
+
+  /* ── the detail ── */
+
+  it('the detail carries the facts of the failure and the object it is about', () => {
+    const err = sshOpenError(levelError('client-socket', 'connect ECONNREFUSED'), opts, 'key');
+    expect(err.detail).toMatchObject({
+      source: 'ssh',
+      host: '192.168.5.100',
+      port: 22,
+      target: '192.168.5.100:22',
+      level: 'client-socket',
+      raw: 'connect ECONNREFUSED',
+      credential: 'key',
+    });
+  });
+
+  it('the detail carries the kind of the credential, never the credential itself', () => {
+    const err = sshOpenError(
+      levelError('client-authentication', 'All configured authentication methods failed'),
+      { host: '192.168.5.100', port: 22, password: 'hunter2' },
+      'password',
+    );
+    expect(err.detail?.credential).toBe('password');
+    expect(JSON.stringify(err.detail)).not.toContain('hunter2');
+  });
+
+  it('the detail carries the DISCONNECT reason as the raw code, and no level (a DISCONNECT has none)', () => {
+    const err = sshOpenError(disconnectError(14, 'NO_MORE_AUTH_METHODS_AVAILABLE'), opts, 'key');
+    expect(err.detail?.rawCode).toBe(14);
+    expect(err.detail?.raw).toBe('NO_MORE_AUTH_METHODS_AVAILABLE');
+    expect(err.detail?.level).toBeUndefined();
+  });
+
+  it('the message of the failure names the host and the port (an engineer reads it, an agent copies it)', () => {
+    const err = sshOpenError(levelError('client-socket', 'connect ECONNREFUSED'), opts, 'key');
+    expect(err.message).toContain('192.168.5.100:22');
+  });
+});
+
+/**
+ * **The host key mismatch is judged by us** ✓ — ssh2 has **no known_hosts
+ * check** ✓ → nobody else can report it ✓ → the error has to be built
+ * **where the refusal happens** ✓ (there, and only there, **both fingerprints
+ * are in hand** ✓).
+ */
+describe('the host key mismatch', () => {
+  const opts = { host: '192.168.5.100', port: 22 };
+
+  it('the error carries both fingerprints and the key of the host', () => {
+    const err = sshHostKeyMismatchError(opts, 'THE-KNOWN-KEY', 'THE-OFFERED-KEY', 'ssh-rsa AAAA');
+    expect(err.code).toBe('SSH_HOST_KEY_MISMATCH');
+    expect(err.detail).toMatchObject({
+      source: 'ssh',
+      host: '192.168.5.100',
+      port: 22,
+      known: 'THE-KNOWN-KEY',
+      offered: 'THE-OFFERED-KEY',
+      raw: 'ssh-rsa AAAA',
+    });
+    expect(err.message).toContain('192.168.5.100:22');
+  });
+
+  it('it is not retryable (the user has to look at the key)', () => {
+    expect(sshHostKeyMismatchError(opts, 'A', 'B', 'C').retryable).toBe(false);
+  });
+
+  /**
+   * A fake ssh2 client that behaves like the real one **at the moment of the
+   * host key check** ✓.
+   *
+   * → The real client calls the verifier **inside the handshake** ✓ and a
+   *   throw from it **reaches the 'error' event** ✓ (`lib/client.js` ✓ the
+   *   socket data handler ✓ catches it ✓ and emits it ✓).
+   * → A fake that only stores the verifier ✗ would hide exactly the defect
+   *   this slice is about ✗.
+   */
+  function clientThatChecksTheHostKey(key: Buffer): { client: unknown } {
+    const listeners: Record<string, (err?: unknown) => void> = {};
+    const client = {
+      once(evt: string, cb: (err?: unknown) => void) {
+        listeners[evt] = cb;
+        return client;
+      },
+      off() {
+        return client;
+      },
+      on(evt: string, cb: (err?: unknown) => void) {
+        listeners[evt] = cb;
+        return client;
+      },
+      connect(opts: { hostVerifier?: (key: Buffer) => boolean }) {
+        setTimeout(() => {
+          try {
+            opts.hostVerifier?.(key);
+            listeners['ready']?.();
+          } catch (err) {
+            // → **The throw of the verifier becomes the error of the
+            //   connection** ✓ — that is what the real client does ✓.
+            listeners['error']?.(err);
+          }
+        }, 0);
+        return client;
+      },
+      end() {
+        return undefined;
+      },
+    };
+    return { client };
+  }
+
+  it('the connection fails with SSH_HOST_KEY_MISMATCH and both fingerprints in the detail', async () => {
+    const store = new MemoryHostKeyStore();
+    store.remember('192.168.5.100', 22, Buffer.from('THE-HOST-KEY').toString('base64'));
+    const fake = clientThatChecksTheHostKey(Buffer.from('ANOTHER-KEY'));
+    const connection = new SshConnection(
+      { id: 's', label: 's', transport: 'ssh', options: { host: '192.168.5.100', port: 22 } },
+      { write: () => {}, close: () => {}, filePath: 'x' } as never,
+      { clientFactory: () => fake.client as never, hostKeys: store },
+    );
+
+    await expect(connection.open()).rejects.toMatchObject({
+      code: 'SSH_HOST_KEY_MISMATCH',
+      detail: {
+        source: 'ssh',
+        host: '192.168.5.100',
+        port: 22,
+        known: Buffer.from('THE-HOST-KEY').toString('base64'),
+        offered: Buffer.from('ANOTHER-KEY').toString('base64'),
+      },
+    });
+  });
+
+  it('the first time a host is seen its key is accepted (there is nothing to compare it with)', async () => {
+    const store = new MemoryHostKeyStore();
+    const fake = clientThatChecksTheHostKey(Buffer.from('THE-HOST-KEY'));
+    const connection = new SshConnection(
+      { id: 's', label: 's', transport: 'ssh', options: { host: '192.168.5.100', port: 22 } },
+      { write: () => {}, close: () => {}, filePath: 'x' } as never,
+      { clientFactory: () => fake.client as never, hostKeys: store },
+    );
+
+    await expect(connection.open()).resolves.toBeUndefined();
+  });
+});
+
+/**
  * **The key of the host is checked** ✓ (trust on first use ✓).
  *
  * → A successful authentication proves **"the credential was accepted"** ✓ —
@@ -602,7 +900,7 @@ describe('the ssh connection · the key of the host', () => {
     expect(fake.verifier()).toBe(true);
   });
 
-  it('**a different key is refused** ✓ (somebody is in the middle ✓)', async () => {
+  it('**a different key is refused** ✓ — and the refusal is **our own judgement** ✓ (ssh2 has no known_hosts check ✓)', async () => {
     const store = new MemoryHostKeyStore();
     store.remember('192.168.5.100', 22, Buffer.from('THE-HOST-KEY').toString('base64'));
     const fake = clientWithHostKey(Buffer.from('ANOTHER-KEY'));
@@ -612,6 +910,24 @@ describe('the ssh connection · the key of the host', () => {
       { clientFactory: () => fake.client as never, hostKeys: store },
     );
     await connection.open();
-    expect(fake.verifier()).toBe(false);
+    // → The verifier does not answer "false" ✓ → it **raises the mismatch** ✓
+    //   (both fingerprints are only in hand there ✓ · waiting for an error
+    //   event of the library ✗ would lose them ✗).
+    let raised: unknown;
+    try {
+      fake.verifier();
+    } catch (err) {
+      raised = err;
+    }
+    expect(raised).toMatchObject({
+      code: 'SSH_HOST_KEY_MISMATCH',
+      detail: {
+        source: 'ssh',
+        host: '192.168.5.100',
+        port: 22,
+        known: Buffer.from('THE-HOST-KEY').toString('base64'),
+        offered: Buffer.from('ANOTHER-KEY').toString('base64'),
+      },
+    });
   });
 });

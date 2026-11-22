@@ -1,5 +1,8 @@
 import type { Session } from './session';
 import type { TransportKind } from '../../shared/ipc-contract';
+import type { ErrorScope } from '../../shared/errors';
+import type { ConnectionProfile } from '../profiles/schema';
+import { deviceKeyOf } from '../profiles/schema';
 
 /**
  * The common interface of the connection layer.
@@ -23,6 +26,22 @@ import type { TransportKind } from '../../shared/ipc-contract';
  */
 export type { ConnectionCapabilities, FileEntry } from '../../shared/ipc-contract';
 import type { ConnectionCapabilities, FileEntry } from '../../shared/ipc-contract';
+
+/**
+ * The scope of a failure of this connection ✓.
+ *
+ * → **The merge key of the pop-up is the code plus the board** ✓ (the design
+ *   record §7.2 ✓) → the connection knows its profile ✓ → the profile knows
+ *   its board ✓ → so the scope carries **both** ✓.
+ * → Without it ✓ every failure of a code would merge with every other
+ *   failure of that code ✓ → the second board's failure would never pop up
+ *   ✗ → and the log would count them as one ✗.
+ * → The **board** is the key ✓ (not the profile ✓ — one board has three
+ *   connections ✓ and its failures are one problem ✓).
+ */
+export function connectionScope(profile: ConnectionProfile): ErrorScope {
+  return { profileId: profile.id, boardId: deviceKeyOf(profile) };
+}
 
 export interface ExecResult {
   /** null = unobtainable (serial). A timeout is always 124 */

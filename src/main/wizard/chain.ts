@@ -61,6 +61,8 @@ export interface WizardState {
   outcomes?: ProbeReaderReport[];
 }
 
+import type { ErrorCode } from '../../shared/errors';
+
 /** The result of "the first truth" ✓ */
 export interface FirstTruth {
   /** Does it hold ✓ */
@@ -77,6 +79,16 @@ export interface FirstTruth {
    *   —— the serial HAL knows that itself ✓ → do not throw it away ✗).
    */
   hint?: string;
+  /**
+   * **The code of the failure** ✓ (the precise one ✓).
+   *
+   * → The wizard has only **four kinds** ✓ → the kind is too coarse to be
+   *   the handle of an agent ✓ → the code is the precise fact ✓ (the port
+   *   does not exist ✓ · the adb is not there ✓ · the credential was
+   *   refused ✓) → it travels with the result ✓ → the log and the pop-up
+   *   get it ✓.
+   */
+  code?: ErrorCode;
 }
 
 /** The truth table ✓ */

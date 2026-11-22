@@ -1,7 +1,7 @@
 import { StringDecoder } from 'node:string_decoder';
 import { basename, join } from 'node:path';
 import { Client, type ClientChannel, type SFTPWrapper } from 'ssh2';
-import { makeError, type AppError } from '../../shared/errors';
+import { makeError, AppError, type ErrorCode, type ErrorDetail, type ErrorScope } from '../../shared/errors';
 import type { FileEntry } from '../../shared/ipc-contract';
 import type { SessionLog } from '../logging/session-log';
 import type { ConnectionProfile } from '../profiles/schema';
@@ -9,7 +9,8 @@ import { Session, TIMEOUT_EXIT_CODE } from './session';
 import { capabilitiesFor, transportDefaults } from './capabilities';
 import { readFileSync } from 'node:fs';
 import type { ConnectionCapabilities, Connection, ExecOptions, ExecResult } from './connection';
-import type { HostKeyStore } from './host-keys';
+import { connectionScope } from './connection';
+import { hostKeyFingerprint, type HostKeyStore } from './host-keys';
 
 /**
  * The SSH transport.
@@ -56,7 +57,100 @@ export interface SshConnectOptions {
   readyTimeout?: number;
   /** The private key (**content**, not a path — ssh2 wants the key itself ✓) */
   privateKey?: Buffer | string;
+  /**
+   * **The path of the key** ✓ (the content is the credential ✓ — the path is
+   * only a fact about the machine ✓).
+   *
+   * → It goes into the detail of a failure ✓ (the design record §8 ✓: "the
+   *   paths of a private key and of a host" ✓) → an agent that has to look
+   *   at the credential needs the path ✓ → **the content of the key never
+   *   lands in a detail** ✓.
+   */
+  keyPath?: string;
   password?: string;
+}
+
+/**
+ * The shape of the failures ssh2 reports.
+ *
+ * → ssh2 puts **its own facts** on the error ✓:
+ *
+ * | Field | What it is |
+ * |---|---|
+ * | `level` | **which kind of failure** ✓ (`client-socket` ✓ · `client-dns` ✓ · `client-timeout` ✓ · `client-authentication` ✓ · `agent` ✓ · `handshake` ✓) |
+ * | `code` | **the code** ✓ — the Node error code of a socket failure ✓ (`ECONNREFUSED` ✓) **or** the DISCONNECT reason ✓ (a **number** ✓) |
+ *
+ * → The two shapes never mix ✓: a failure **with** a `level` is a **local**
+ *   one ✓ (the socket ✓ the handshake ✓ the authentication ✓) → a failure
+ *   **without** a `level` but with a **numeric** `code` is a **DISCONNECT** ✓
+ *   (the other side sent it ✓ · `node_modules/ssh2/lib/client.js` ✓ the
+ *   DISCONNECT handler ✓).
+ */
+export type SshFailure = Error & { level?: string; code?: string | number };
+
+/**
+ * The DISCONNECT reasons ssh2 reports → the code each of them carries.
+ *
+ * → **The numbers are ssh2's own** ✓ (`node_modules/ssh2/lib/protocol/constants.js` ✓
+ *   the table `DISCONNECT_REASON` ✓) → they are **transcribed here** ✓ (the
+ *   library is the authority ✓ → this file is the copy ✓).
+ * → A DISCONNECT error has **no `level`** ✓ and its `code` **is the reason** ✓.
+ *
+ * | reason | meaning | code |
+ * |---|---|---|
+ * | 9 | `HOST_KEY_NOT_VERIFIABLE` | `SSH_HOST_KEY_MISMATCH` |
+ * | 13 / 14 | `AUTH_CANCELED_BY_USER` / `NO_MORE_AUTH_METHODS_AVAILABLE` | `SSH_AUTH_REJECTED` |
+ * | 10 | `CONNECTION_LOST` | `CONN_CLOSED` |
+ * | the rest (1/2/3/4/5/6/7/8/11/12/15) | the protocol layer | `UNCLASSIFIED` |
+ */
+export const SSH_DISCONNECT_REASON_CODES: Readonly<Record<number, ErrorCode | undefined>> = {
+  9: 'SSH_HOST_KEY_MISMATCH',
+  13: 'SSH_AUTH_REJECTED',
+  14: 'SSH_AUTH_REJECTED',
+  10: 'CONN_CLOSED',
+};
+
+/**
+ * The code a failure of the SSH transport carries.
+ *
+ * → **Only the facts ssh2 reports** ✓ — the `level` first ✓ · the DISCONNECT
+ *   reason second ✓ → **never the message** ✓.
+ * → Why not the message ✗: a message is **prose** ✓ → prose is
+ *   **translated** ✓ (and the library may reword it ✗) → a sentence like
+ *   "All configured authentication methods failed" would have to be
+ *   recognized to tell "there was no credential" from "the credential was
+ *   refused" ✗ → the two are **different problems** ✓ (measured on
+ *   2026-11-21 ✓) → the difference has to come from a **fact** ✓ (the kind of
+ *   the credential ✓), never from a wording ✓.
+ */
+export function classifySshFailure(err: SshFailure, credential: CredentialKind): ErrorCode {
+  switch (err.level) {
+    case 'client-authentication':
+      // → **The host answered** ✓ → the only question left is whether there
+      //   was a credential at all ✓.
+      return credential === 'none' ? 'SSH_AUTH_NO_CREDENTIAL' : 'SSH_AUTH_REJECTED';
+    case 'client-socket':
+    case 'client-dns':
+      // → **Nothing answered** ✓ (the port is closed ✓ · the name does not
+      //   resolve ✓) → the host may come back ✓ → retryable ✓.
+      return 'SSH_HOST_UNREACHABLE';
+    case 'client-timeout':
+      return 'CONN_TIMEOUT';
+    case 'agent':
+    case 'handshake':
+      // → The tool reported something **this software does not classify** ✓
+      //   → `UNCLASSIFIED` ✓ (not `INTERNAL` ✓ — that one means "not an
+      //   AppError" ✓ and would throw away the only handle the agent has ✗).
+      return 'UNCLASSIFIED';
+    default:
+      break;
+  }
+  // → **No level** ✓ → the failure is a **DISCONNECT** ✓ → ssh2 puts the
+  //   reason into `err.code` ✓ **as a number** ✓.
+  if (typeof err.code === 'number') {
+    return SSH_DISCONNECT_REASON_CODES[err.code] ?? 'UNCLASSIFIED';
+  }
+  return 'UNCLASSIFIED';
 }
 
 /**
@@ -67,7 +161,9 @@ export interface SshConnectOptions {
  *   answered ✓ and refused the credential ✓ (measured on 2026-11-21 ✓:
  *   "All configured authentication methods failed" ✓ became "cannot reach
  *   the SSH host" ✓).
- * → The three failures are **three different problems** ✓:
+ * → The failures are **different problems** ✓ and each of them has **its own
+ *   code** ✓ (the design record §3.3 ✓) — the code is what an agent
+ *   branches on ✓ · the sentence is what an engineer reads ✓.
  *
  * | What happened | What it means | What the fix is |
  * |---|---|---|
@@ -76,43 +172,112 @@ export interface SshConnectOptions {
  * | there was no credential at all | the profile has no key and no password | the credential ✓ |
  */
 export function sshOpenError(
-  err: Error & { level?: string },
+  err: SshFailure,
   opts: SshConnectOptions,
   credential: CredentialKind,
+  /** What the failure is about ✓ (the board ✓ — the merge key of the pop-up ✓) */
+  scope?: ErrorScope,
 ): AppError {
-  const detail = { host: opts.host, port: opts.port, cause: err.message, level: err.level };
-  // → **The key of the host does not match** ✓ → somebody is in the middle
-  //   ✓ (or the machine was replaced ✓) → the connection is refused ✓.
-  if (/host verification/i.test(err.message)) {
-    return makeError(
-      'CONN_OPEN_FAILED',
-      `the key of the SSH host ${opts.host}:${opts.port} is not the one this machine knows — somebody may be in the middle (or the machine was replaced)`,
-      { detail },
-    );
-  }
+  // → **An error that is already classified stays as it is** ✓ — the host key
+  //   mismatch is built by us ✓ (both fingerprints are only in hand there ✓)
+  //   → a second classification would drop it onto `UNCLASSIFIED` ✗.
+  if (err instanceof AppError) return err;
 
-  const refusal = err.level === 'client-authentication' || /authentication/i.test(err.message);
+  const code = classifySshFailure(err, credential);
+  const raw = err.message;
+  const detail: ErrorDetail = {
+    source: 'ssh',
+    host: opts.host,
+    port: opts.port,
+    target: `${opts.host}:${opts.port}`,
+    // → **The facts ssh2 reported** ✓ — never the prose ✓.
+    level: err.level,
+    // → The code the tool reported ✓ — the Node error code of a socket
+    //   failure ✓ or the DISCONNECT reason ✓ → when the tool reported none
+    //   ✓ the level is the only code there is ✓.
+    rawCode: err.code ?? err.level,
+    // → **The message of the tool, verbatim** ✓ — it is paraphrased nowhere ✓.
+    raw,
+    // → **The kind** of the credential ✓ — **not the credential itself** ✓
+    //   (the password and the key never land in a detail ✓).
+    credential,
+    // → **The path of the key** ✓ — a fact about the machine ✓ → an agent
+    //   that has to look at the credential needs it ✓ (the content never
+    //   lands here ✓).
+    ...(opts.keyPath === undefined ? {} : { keyPath: opts.keyPath }),
+  };
+  return makeError(code, sshFailureMessage(code, opts, raw), {
+    detail,
+    ...(scope === undefined ? {} : { scope }),
+  });
+}
 
-  if (refusal) {
-    if (credential === 'none') {
-      return makeError(
-        'CONN_OPEN_FAILED',
-        `the SSH host ${opts.host}:${opts.port} answered but there is no credential for it — the profile names no key and no password`,
-        { detail },
-      );
-    }
-    return makeError(
-      'CONN_OPEN_FAILED',
-      `the SSH host ${opts.host}:${opts.port} answered but refused the credential — the key is not the credential of this host`,
-      { detail },
-    );
-  }
-
+/**
+ * The error for a host whose key is not the one this machine knows.
+ *
+ * → **This is our own judgement** ✓ — ssh2 has **no known_hosts check** ✓
+ *   (the `hostVerifier` is a callback we write ✓) → nobody else can report
+ *   this ✓ → the error has to be built **where the refusal happens** ✓
+ *   (there, and only there, **both fingerprints are in hand** ✓).
+ * → Why there and not when an error of the library arrives ✗: the library
+ *   knows only that the **handshake** failed ✗ → it does not know **which
+ *   key** was offered ✗ → the agent would get "the handshake failed" instead
+ *   of "the host presented key X and you know key Y" ✗.
+ */
+export function sshHostKeyMismatchError(
+  opts: Pick<SshConnectOptions, 'host' | 'port'>,
+  known: string,
+  offered: string,
+  raw: string,
+  /** What the failure is about ✓ (the board ✓ — the merge key of the pop-up ✓) */
+  scope?: ErrorScope,
+): AppError {
+  const detail: ErrorDetail = {
+    source: 'ssh',
+    host: opts.host,
+    port: opts.port,
+    target: `${opts.host}:${opts.port}`,
+    // → **The fingerprint this machine knows** ✓ and **the one the host
+    //   presented** ✓ — both in the representation of the store ✓ (base64 ✓)
+    //   → they can be compared ✓.
+    known,
+    offered,
+    // → **The key of the host, verbatim** ✓ — the tool handed it over as
+    //   bytes ✓ → the text of those bytes is what it said ✓.
+    raw,
+  };
   return makeError(
-    'CONN_OPEN_FAILED',
-    `cannot reach the SSH host ${opts.host}:${opts.port} (${err.message})`,
-    { detail },
+    'SSH_HOST_KEY_MISMATCH',
+    sshFailureMessage('SSH_HOST_KEY_MISMATCH', opts, raw),
+    { detail, ...(scope === undefined ? {} : { scope }) },
   );
+}
+
+/**
+ * The one sentence that says what happened ✓.
+ *
+ * → **English** ✓ · a **technical fact** ✓ · it names the **host and the
+ *   port** ✓ (an engineer reads it ✓ · an agent copies it ✓).
+ */
+function sshFailureMessage(code: ErrorCode, opts: SshConnectOptions, raw: string): string {
+  const host = `${opts.host}:${opts.port}`;
+  switch (code) {
+    case 'SSH_AUTH_NO_CREDENTIAL':
+      return `the SSH host ${host} answered but there is no credential for it — the profile names no key and no password`;
+    case 'SSH_AUTH_REJECTED':
+      return `the SSH host ${host} answered but refused the credential — the key is not the credential of this host`;
+    case 'SSH_HOST_UNREACHABLE':
+      return `cannot reach the SSH host ${host}`;
+    case 'CONN_TIMEOUT':
+      return `the SSH host ${host} did not answer within the handshake timeout`;
+    case 'CONN_CLOSED':
+      return `the SSH host ${host} closed the connection`;
+    case 'SSH_HOST_KEY_MISMATCH':
+      return `the key of the SSH host ${host} is not the one this machine knows — somebody may be in the middle (or the machine was replaced)`;
+    default:
+      // → **The words of the tool** ✓ — the software does not paraphrase them ✗.
+      return `the SSH connection to ${host} failed — the tool reported: ${raw}`;
+  }
 }
 
 /** Which credential the connection carries ✓ */
@@ -123,7 +288,10 @@ export function sshArgs(profile: ConnectionProfile): SshConnectOptions {
   const host = profile.options['host'];
   if (typeof host !== 'string' || host.length === 0) {
     throw makeError('IPC_INVALID_PAYLOAD', "the SSH connection has no 'host'", {
-      detail: { source: profile.id, field: 'host' },
+      // → `source` names **the layer** ✓ (the contract's `DetailSource` ✓) —
+      //   it used to hold the **id of the profile** ✗ → that is a **different
+      //   fact** ✓ → it has its own key ✓ (`profileId` ✓).
+      detail: { source: 'connection', profileId: profile.id, field: 'host' },
     });
   }
   const port = Number(profile.options['port'] ?? 22);
@@ -144,7 +312,9 @@ export function sshArgs(profile: ConnectionProfile): SshConnectOptions {
     // enough** — the `privateKey` of ssh2 takes **the key itself**; given a
     // path it tries to parse the path as key content
     // → "Unsupported key format" (hit in a real-device test on 2026-11-15).
-    ...(typeof keyFilename === 'string' ? { privateKey: readPrivateKey(keyFilename) } : {}),
+    ...(typeof keyFilename === 'string'
+      ? { privateKey: readPrivateKey(keyFilename), keyPath: keyFilename }
+      : {}),
   };
 }
 
@@ -296,14 +466,24 @@ export class SshConnection implements Connection {
       const onReady = (): void => {
         resolve();
       };
-      const onError = (err: Error & { level?: string }): void => {
+      /**
+       * **The refusal of the host key is judged by us** ✓ → the error is built
+       * **while both fingerprints are in hand** ✓ → it is kept here too ✓ (so
+       * that the error handler can prefer it over the error of the library ✓ —
+       * the library only knows that the handshake failed ✗ → it does not know
+       * **which key** ✗).
+       */
+      let hostKeyMismatch: AppError | undefined;
+      const onError = (err: SshFailure): void => {
         // An error after the connection was established (the link dropped)
         // also has to be handled — an 'error' event without a listener turns
         // into an uncaught exception and takes the main process down.
         if (this.client) {
           this.lastError = err;
         } else {
-          reject(sshOpenError(err, this.opts, this.credential));
+          reject(
+            hostKeyMismatch ?? sshOpenError(err, this.opts, this.credential, connectionScope(this.profile)),
+          );
         }
       };
       client.once('ready', onReady);
@@ -318,13 +498,31 @@ export class SshConnection implements Connection {
       if (this.options.hostKeys !== undefined) {
         const store = this.options.hostKeys;
         connectOptions.hostVerifier = (key: Buffer): boolean => {
-          const given = key.toString('base64');
+          const given = hostKeyFingerprint(key);
           const known = store.known(this.opts.host, this.opts.port);
           if (known === undefined) {
             store.remember(this.opts.host, this.opts.port, given);
             return true;
           }
-          return known === given;
+          if (known === given) return true;
+          // → **The refusal** ✓ → **both fingerprints are in hand** ✓ → the
+          //   error is built **right here** ✓ (waiting for an error event of
+          //   the library ✗ → the library has no known_hosts check ✗ → its
+          //   error would only say "the handshake failed" ✗).
+          const mismatch = sshHostKeyMismatchError(
+            this.opts,
+            known,
+            given,
+            key.toString('utf8'),
+            connectionScope(this.profile),
+          );
+          hostKeyMismatch = mismatch;
+          // → **The throw reaches the caller as the connect error** ✓ — ssh2
+          //   catches what the verifier throws ✓ and emits it as the 'error'
+          //   event ✓ (`node_modules/ssh2/lib/client.js` ✓ the socket data
+          //   handler ✓) → the connection fails with **our** code ✓ and not
+          //   with "the handshake failed" ✗.
+          throw mismatch;
         };
       }
       client.connect(connectOptions);

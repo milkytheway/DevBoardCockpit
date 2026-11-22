@@ -89,7 +89,9 @@ interface Ctx {
 
 function fail(ctx: Ctx, message: string, detail?: Record<string, unknown>): never {
   throw makeError('PACK_INVALID', `board pack ${ctx.id}: ${message}`, {
-    detail: { source: ctx.source, ...(detail ?? {}) },
+    // → `source` is the **discriminator** of the detail ✓ → the file the pack
+    //   came from is the **target** ✓.
+    detail: { ...(detail ?? {}), source: 'generic', target: ctx.source },
   });
 }
 
@@ -309,12 +311,14 @@ export function parseBoardPack(text: string, source = 'board.yaml'): BoardPack {
     raw = parseYaml(text);
   } catch (err) {
     throw makeError('PACK_INVALID', `board pack ${source}: YAML parsing failed — ${String(err)}`, {
-      detail: { source },
+      detail: { source: 'generic', target: source },
     });
   }
 
   if (raw === undefined || raw === null) {
-    throw makeError('PACK_INVALID', `board pack ${source}: the file is empty`, { detail: { source } });
+    throw makeError('PACK_INVALID', `board pack ${source}: the file is empty`, {
+      detail: { source: 'generic', target: source },
+    });
   }
 
   const obj = asObject({ source, id: source }, raw, '');

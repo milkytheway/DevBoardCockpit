@@ -1,5 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 
+const profile = {
+  id: 's', label: 's', transport: 'serial' as const,
+  options: { port: 'COM3', baudrate: 1500000 },
+};
+const log = { write: vi.fn(), close: vi.fn(), filePath: 'x' };
+
 /**
  * The behaviour of the real factory.
  *
@@ -60,6 +66,67 @@ describe('the real serial factory', () => {
 
     await expect(mod.realPortFactory({ path: 'COM3', baudRate: 115200 }))
       .rejects.toMatchObject({ code: 'EBUSY' });
+
+    vi.doUnmock('serialport');
+    vi.resetModules();
+  });
+
+  it('the failure of the real binding layer arrives as the code of the tool (the Win32 sharing violation)', async () => {
+    // The binding layer on Windows throws a **plain Error with only a
+    // message** — no errno, no code property
+    // (`@serialport/bindings-cpp/dist/win32.js` → `throw new Error(...)`).
+    // The message is built by the tool's **own switch over GetLastError()**:
+    // "Opening COM3: Unknown error code 32" = `ERROR_SHARING_VIOLATION` =
+    // another program holds the port.
+    //
+    // → **This is the case the old `/busy|denied/i` criterion missed** ✓ →
+    //   the user was told "cannot open" ✓ → the port was held by another
+    //   program ✓ → the fix is to close that program ✓.
+    vi.doMock('serialport', () => ({
+      SerialPort: class {
+        isOpen = false;
+        constructor(public opts: { path: string; baudRate: number }) {}
+        async open() { throw new Error('Opening COM3: Unknown error code 32'); }
+        async close(cb?: () => void) { cb?.(); }
+        write() {}
+        on() {}
+      },
+    }));
+
+    vi.resetModules();
+    const mod = await import('../../src/main/hal/serial');
+
+    const conn = new mod.SerialConnection(profile, log as never, mod.realPortFactory);
+    await expect(conn.open()).rejects.toMatchObject({
+      code: 'PORT_BUSY',
+      detail: { source: 'serial', port: 'COM3', rawCode: 32 },
+    });
+
+    vi.doUnmock('serialport');
+    vi.resetModules();
+  });
+
+  it('a port that does not exist arrives as SERIAL_PORT_NOT_FOUND (the name the tool prints)', async () => {
+    // "Opening COM3: File not found" = `ERROR_FILE_NOT_FOUND` (2).
+    vi.doMock('serialport', () => ({
+      SerialPort: class {
+        isOpen = false;
+        constructor(public opts: { path: string; baudRate: number }) {}
+        async open() { throw new Error('Opening COM3: File not found'); }
+        async close(cb?: () => void) { cb?.(); }
+        write() {}
+        on() {}
+      },
+    }));
+
+    vi.resetModules();
+    const mod = await import('../../src/main/hal/serial');
+
+    const conn = new mod.SerialConnection(profile, log as never, mod.realPortFactory);
+    await expect(conn.open()).rejects.toMatchObject({
+      code: 'SERIAL_PORT_NOT_FOUND',
+      detail: { source: 'serial', port: 'COM3', raw: 'Opening COM3: File not found' },
+    });
 
     vi.doUnmock('serialport');
     vi.resetModules();

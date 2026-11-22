@@ -1,5 +1,7 @@
 import { MCP_PROTOCOL_VERSION } from './security';
 import { projectRunStatusForAgent } from './view';
+import { codeForReason, reasonDetail } from '../../shared/error-reasons';
+import { AppError, isRetryable, type AppErrorPayload, type ErrorCode, type ErrorDetail } from '../../shared/errors';
 import type { WorkflowService } from '../workflows/service';
 import type { WorkflowPack } from '../workflows/format';
 import type { PermissionStore } from '../permissions/policy';
@@ -100,6 +102,21 @@ export interface McpServerDeps {
      *   (**it works before the wiring** ✓ — the tests and the gradual wiring ✓).
      */
   host?: McpHostDeps;
+  /**
+     * **Where a failed tool call is reported** ✓ (**the envelope** ✓).
+     *
+     * → **Optional** ✓ — the server works without it ✓ (the tests ✓ · the
+     *   gradual wiring ✓).
+     * → **The main process wires it once** ✓ (`src/main/index.ts` ✓) → it
+     *   records the failure in the error log ✓ and pushes it to the
+     *   interface ✓.
+     * → **It never breaks the tool call** ✓ (a hook that throws is swallowed ✓
+     *   — the agent still gets its reason ✓).
+     *
+     * → **The body the agent sees does not change** ✓ (`{ok:false, reason}` ✓
+     *   — contract `spec/04` §4 ✓): the code is **behind** it ✓.
+     */
+  onError?: (payload: AppErrorPayload) => void;
 }
 
 export class McpServer {
@@ -107,9 +124,17 @@ export class McpServer {
   private readonly toolDefs: McpToolDef[];
   /** **The version the agent sees** ✓ (**the one the application gives** ✓ — not a copy of it ✓) */
   private readonly version: string;
+  /**
+     * **Where a failed tool call is reported** ✓ (**`undefined` = nobody listens** ✓).
+     *
+     * → **The main process wires it once** ✓ (`src/main/index.ts` ✓) → the
+     *   error log ✓ and the interface ✓.
+     */
+  private readonly onError: ((payload: AppErrorPayload) => void) | undefined;
 
   constructor(deps: McpServerDeps) {
     this.version = deps.version;
+    this.onError = deps.onError;
     this.tools = buildTools(deps);
     // **Without the host dependencies the read-side tools are not listed** ✓ (**a tool that cannot be called is not listed** ✓ — the requirement of contract §7.4 ✓)
     this.toolDefs =
@@ -178,17 +203,43 @@ export class McpServer {
         const args = (params.arguments ?? {}) as Record<string, unknown>;
         try {
           const value = await this.callTool(params.name, args);
+          // → **A failure the tool returned** ✓ → it goes into the envelope ✓
+          //   (**the code behind the same body** ✓ — the body does not change ✓)
+          const reason = failureReasonOf(value);
+          if (reason !== undefined) {
+            this.report(
+              toolFailureEnvelope(reason, {
+                message: failureTextOf(value),
+                tool: params.name,
+              }),
+            );
+          }
           return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }], isError: false };
         } catch (err) {
           // **The tool failed** → a result with `isError: true` ✓ (not a protocol error ✓ — the specification §"Tool Execution Errors" ✓)
+          const reason = reasonOf(err);
+          const message = err instanceof Error ? err.message : String(err);
+          // → **the code behind the same body** ✓ → **the original reason of the
+          //   layer** goes into the envelope ✓ (`reasonOf` collapses everything
+          //   that is not `not_found` into `failed` ✓ — the original is the
+          //   richer one ✓ · it is what the table understands ✓)
+          this.report(
+            toolFailureEnvelope(originalReasonOf(err) ?? reason, {
+              message,
+              tool: params.name,
+              detail: errorDetailOf(err),
+              // → **The code the layer reported** ✓ (an `AppError` carries it ✓)
+              ...(codeOfError(err) === undefined ? {} : { code: codeOfError(err) }),
+            }),
+          );
           return {
             content: [
               {
                 type: 'text',
                 text: JSON.stringify({
                   ok: false,
-                  reason: reasonOf(err),
-                  detail: err instanceof Error ? err.message : String(err),
+                  reason,
+                  detail: message,
                 }),
               },
             ],
@@ -206,6 +257,25 @@ export class McpServer {
   private async runNotification(message: JsonRpcMessage): Promise<void> {
     // **In this round `initialized` is the only notification** ✓ (the specification §"Lifecycle" ✓) → everything else is ignored ✓
     if (message.method === 'notifications/initialized') return;
+  }
+
+  /**
+     * **Hands the envelope of a failed tool call to the hook** ✓.
+     *
+     * → **A hook that throws is swallowed** ✓ — the reporting must not become
+     *   the failure ✓ (the agent still gets its reason ✓ · the tool call
+     *   still answers ✓).
+     * → **Nobody listening is not an error** ✓ (the hook is optional ✓).
+     */
+  private report(payload: AppErrorPayload): void {
+    const hook = this.onError;
+    if (hook === undefined) return;
+    try {
+      hook(payload);
+    } catch {
+      // → **the reporter is not the tool** ✓ — a broken reporter must not turn
+      //   a working tool into a failed one ✗
+    }
   }
 }
 
@@ -257,6 +327,130 @@ export interface McpFailure {
 
 function failure(reason: McpReason, detail?: string): McpFailure {
   return { ok: false, reason, ...(detail === undefined ? {} : { detail }) };
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   The envelope — the code behind the same body
+   ══════════════════════════════════════════════════════════════════ */
+
+/**
+ * The **envelope of a failed tool call** ✓.
+ *
+ * ── What does **not** change ──
+ *
+ * → **The body the agent sees is the same** ✓ (`{ok:false, reason}` ✓ · the
+ *   same reason strings ✓ · the same detail fields ✓) → **the contract
+ *   `spec/04` §4 stays as it is** ✓ (a card still gets `{ok:false, reason}` ✓).
+ * → What changes is that **the host knows which code it was** ✓ → it can log
+ *   it ✓ and the interface can show it ✓.
+ *
+ * ── The mapping ──
+ *
+ * → The **reason** of the failure goes through `codeForReason` ✓ (the one
+ *   table ✓ — `src/shared/error-reasons.ts` ✓) → the **code** ✓ — the same
+ *   handle the connection failures use ✓.
+ * → A reason **nobody knows** lands on **`UNCLASSIFIED`** ✓ — **not** on
+ *   `INTERNAL` ✓ (that one means "this was not an AppError" ✓ — putting a
+ *   tool's reason in there throws away the only thing the agent has ✓).
+ *
+ * ── The original reason is never lost ──
+ *
+ * → It goes into the **detail** ✓ (the design record §5 ✓) → **the code
+ *   alone does not say what the tool actually said** ✓.
+ *
+ * @param reason the reason of the failure (**the original one** ✓)
+ * @param options the text the tool said ✓ · the name of the tool ✓ · the
+ *   detail of the layer that threw ✓
+ */
+export function toolFailureEnvelope(
+  reason: string,
+  options: { message?: string; tool?: string; detail?: ErrorDetail; code?: ErrorCode } = {},
+): AppErrorPayload {
+  // → **The code of the layer that threw wins** ✓ (the reason of the MCP
+  //   tools is a **short** vocabulary ✓ — `failed` ✓ `not_found` ✓ — and
+  //   running it through the table would throw away the precise code that
+  //   the layer already knows ✓ → "the host is unreachable" would arrive as
+  //   a generic `failed` ✗).
+  const code = options.code ?? codeForReason(reason);
+  const message =
+    options.message !== undefined && options.message.length > 0
+      ? options.message
+      : `The MCP tool "${options.tool ?? 'unknown'}" failed: ${reason}`;
+  return {
+    code,
+    message,
+    // → **the code decides** ✓ (the retryable codes are fixed ✓ — `errors.ts` ✓)
+    retryable: isRetryable(code),
+    detail: reasonDetail(reason, {
+      // → **the facts of the layer that threw** ✓ (the id of the pack ✓ · the
+      //   raw output of the tool ✓)
+      ...(options.detail ?? {}),
+      // → the source says **how the fields below are to be read** ✓ → the
+      //   layer knows that better than we do ✓
+      source: options.detail?.source ?? 'generic',
+      // → **the text the tool said** ✓ (**the layer's own raw output wins** ✓
+      //   — it is the more raw one ✓)
+      raw: options.detail?.raw ?? options.message ?? message,
+      // → **which tool** ✓ (the log has to say it ✓)
+      ...(options.tool === undefined ? {} : { tool: options.tool }),
+    }),
+    at: Date.now(),
+  };
+}
+
+/**
+ * **The reason of a failure the tool returned** ✓ (**`undefined` when the
+ * value is not a failure** ✓).
+ *
+ * → **A failure is `ok:false` *and* a reason** ✓ (contract §4's
+ *   `ok:false + reason` ✓).
+ * → → **A tool that answers `ok:false` without a reason is not a failure** ✓
+ *   (`validate_card` on an invalid card ✓ → the tool did its job ✓ → it is
+ *   not an error of the tool ✗).
+ */
+export function failureReasonOf(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const record = value as { ok?: unknown; reason?: unknown };
+  if (record.ok !== false) return undefined;
+  return typeof record.reason === 'string' ? record.reason : undefined;
+}
+
+/** The **sentence the tool wrote** ✓ (`undefined` when it wrote none ✓) */
+function failureTextOf(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const detail = (value as { detail?: unknown }).detail;
+  return typeof detail === 'string' ? detail : undefined;
+}
+
+/**
+ * **The reason the layer that threw produced** ✓ (**the original one** ✓).
+ *
+ * → The host errors carry it in `detail.reason` ✓ (the workflow registry ✓ ·
+ *   the card host ✓) → it is taken directly ✓ (no guessing from a prose ✗).
+ */
+/**
+ * The code an error carries ✓ (`undefined` when it is not one of ours ✓).
+ *
+ * → An `AppError` is **already in the code space** ✓ → its code is the
+ *   precise fact ✓ → the reason of the MCP layer is the **short** one ✓
+ *   (`failed` ✓) → the table would flatten it ✗.
+ */
+function codeOfError(err: unknown): ErrorCode | undefined {
+  return err instanceof AppError ? err.code : undefined;
+}
+
+function originalReasonOf(err: unknown): string | undefined {
+  if (typeof err !== 'object' || err === null) return undefined;
+  const detail = (err as { detail?: { reason?: unknown } }).detail;
+  return typeof detail?.reason === 'string' ? detail.reason : undefined;
+}
+
+/** **The detail of the layer that threw** ✓ (the facts of the scene ✓) */
+function errorDetailOf(err: unknown): ErrorDetail | undefined {
+  if (typeof err !== 'object' || err === null) return undefined;
+  const detail = (err as { detail?: unknown }).detail;
+  if (typeof detail !== 'object' || detail === null) return undefined;
+  return detail as ErrorDetail;
 }
 
 /** The declarations of the four workflow tools (**contract `spec/04` §2.4** ✓) */

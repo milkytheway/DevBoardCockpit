@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { adbCapabilities, adbArgs, AdbConnection } from '../../src/main/hal/adb';
+import { adbCapabilities, adbArgs, adbStateCode, adbServerMismatch, AdbConnection } from '../../src/main/hal/adb';
 import type { runProcess, SpawnResult } from '../../src/main/util/spawn';
 
 const profile = (opts: Record<string, unknown>) => ({
@@ -28,6 +28,8 @@ const log = { write: () => {}, close: () => {}, filePath: 'x' } as never;
 function fakeAdb(opts: {
   /** The stdout of `adb devices` */
   devices?: string;
+  /** The stderr of `adb devices` — the daemon noise lands there (in the field) */
+  devicesStderr?: string;
   /** The stdout of `adb shell ls -la` */
   ls?: string;
   /** The exit code of `adb shell ls -la` */
@@ -40,7 +42,13 @@ function fakeAdb(opts: {
     calls.push({ command, args });
     // `adb devices`: it lists **every** device (`-s` does not filter either)
     if (args.includes('devices')) {
-      return { exitCode: 0, stdout: opts.devices ?? '', stderr: '', durationMs: 1, timedOut: false };
+      return {
+        exitCode: 0,
+        stdout: opts.devices ?? '',
+        stderr: opts.devicesStderr ?? '',
+        durationMs: 1,
+        timedOut: false,
+      };
     }
     // `adb shell <command>`
     if (args.includes('shell')) {
@@ -87,6 +95,52 @@ describe('adbArgs', () => {
   });
 });
 
+describe('adbStateCode', () => {
+  it('the state device is the happy path: it has no code (the caller accepts it)', () => {
+    expect(adbStateCode('device')).toBeNull();
+  });
+
+  it('the state offline is ADB_DEVICE_OFFLINE', () => {
+    expect(adbStateCode('offline')).toBe('ADB_DEVICE_OFFLINE');
+  });
+
+  it('the state unauthorized is ADB_DEVICE_UNAUTHORIZED', () => {
+    expect(adbStateCode('unauthorized')).toBe('ADB_DEVICE_UNAUTHORIZED');
+  });
+
+  it('a permission refusal is denied — the contract\'s own name (the AI must not get two dialects)', () => {
+    expect(adbStateCode('no permissions')).toBe('denied');
+    expect(adbStateCode('no permissions (user in plugdev group)')).toBe('denied');
+  });
+
+  it('a state this software does not classify is UNCLASSIFIED — the tool reported a fact, the software does not know it', () => {
+    expect(adbStateCode('bootloader')).toBe('UNCLASSIFIED');
+    expect(adbStateCode('')).toBe('UNCLASSIFIED');
+  });
+
+  it('the classification depends on the state string alone', () => {
+    // The classifier sees the state and nothing else ✓ — no serial ✓ no
+    // profile ✓ no environment ✓ → the same string always gets the same code
+    // ✓ (that is what makes the code a handle ✓).
+    expect(adbStateCode('offline')).toBe(adbStateCode('offline'));
+    expect(adbStateCode('offline')).not.toBe(adbStateCode('unauthorized'));
+    // The spaces around the state do not change the answer
+    expect(adbStateCode('  offline  ')).toBe('ADB_DEVICE_OFFLINE');
+  });
+});
+
+describe('adbServerMismatch', () => {
+  it('the line of an adb server that does not match this client is found', () => {
+    const line = "adb server version (41) doesn't match this client (40); killing...";
+    expect(adbServerMismatch(`* ${line}\ncould not start server`)).toBe(line);
+  });
+
+  it('an output without that line has no mismatch', () => {
+    expect(adbServerMismatch('List of devices attached\nabc\tdevice\n')).toBeUndefined();
+    expect(adbServerMismatch('')).toBeUndefined();
+  });
+});
+
 describe('AdbConnection.open', () => {
   it('only the state device counts (fact A7)', async () => {
     const fake = fakeAdb({ devices: 'List of devices attached\nabc\tdevice\n' });
@@ -109,7 +163,7 @@ describe('AdbConnection.open', () => {
     const conn = new AdbConnection(profile({ serial: 'abc' }) as never, log, { runner: fake.runner });
 
     const err = await openError(conn);
-    expect(err.code).toBe('CONN_OPEN_FAILED');
+    expect(err.code).toBe('ADB_DEVICE_OFFLINE');
     expect(err.message).toContain('abc');
     expect(err.message).toContain('offline');
   });
@@ -119,7 +173,7 @@ describe('AdbConnection.open', () => {
     const conn = new AdbConnection(profile({ serial: 'abc' }) as never, log, { runner: fake.runner });
 
     const err = await openError(conn);
-    expect(err.code).toBe('CONN_OPEN_FAILED');
+    expect(err.code).toBe('device_absent');
     expect(err.message).toContain('abc');
     expect(err.message).toContain('not in the adb devices list');   // says that it is not in the adb devices list
     // xyz being a device does not help either: the profile pins abc, which is not
@@ -133,7 +187,7 @@ describe('AdbConnection.open', () => {
     const conn = new AdbConnection(profile({ serial: 'abc' }) as never, log, { runner: fake.runner });
 
     const err = await openError(conn);
-    expect(err.code).toBe('CONN_OPEN_FAILED');
+    expect(err.code).toBe('ADB_DEVICE_UNAUTHORIZED');
     expect(err.message).toContain('abc');
     expect(err.message).toContain('unauthorized');
   });
@@ -145,6 +199,7 @@ describe('AdbConnection.open', () => {
     const conn = new AdbConnection(profile({ serial: 'abc' }) as never, log, { runner: fake.runner });
 
     const err = await openError(conn);
+    expect(err.code).toBe('denied');
     expect(err.message).toContain('no permissions');
   });
 
@@ -161,7 +216,7 @@ describe('AdbConnection.open', () => {
     const conn = new AdbConnection(profile({}) as never, log, { runner: fake.runner });
 
     const err = await openError(conn);
-    expect(err.code).toBe('CONN_OPEN_FAILED');
+    expect(err.code).toBe('ADB_DEVICE_OFFLINE');
     expect(err.message).not.toContain('daemon');
     expect(err.message).not.toContain('tcp:5037');
     const states = (err.detail as { states?: string[] }).states ?? [];
@@ -188,6 +243,111 @@ describe('AdbConnection.open', () => {
     const fake = fakeAdb({ devices: 'List of devices attached\nxyz\tdevice\nabc\toffline\n' });
     const conn = new AdbConnection(profile({}) as never, log, { runner: fake.runner });
     await expect(conn.open()).resolves.toBeUndefined();
+  });
+});
+
+describe('AdbConnection.open — the error codes', () => {
+  it('the adb tool is not there: ADB_TOOL_MISSING', async () => {
+    // The runner rejects with the spawn error of `node:child_process` — the
+    // code of the operating system (`ENOENT`), not prose.
+    const runner = (async (): Promise<SpawnResult> => {
+      const err = new Error('spawn adb ENOENT') as Error & { code?: string };
+      err.code = 'ENOENT';
+      throw err;
+    }) as unknown as typeof runProcess;
+
+    const conn = new AdbConnection(profile({ serial: 'abc' }) as never, log, { runner });
+    const err = await openError(conn);
+
+    expect(err.code).toBe('ADB_TOOL_MISSING');
+    expect(err.message).toContain('adb');
+    expect(err.detail as Record<string, unknown>).toMatchObject({
+      source: 'adb',
+      rawCode: 'ENOENT',
+    });
+  });
+
+  it('another failure of the runner is passed on unchanged — the tool may be there and the command may have failed', async () => {
+    const runner = (async (): Promise<SpawnResult> => {
+      throw new Error('the adb server died');
+    }) as unknown as typeof runProcess;
+
+    const conn = new AdbConnection(profile({ serial: 'abc' }) as never, log, { runner });
+    await expect(conn.open()).rejects.toThrow('the adb server died');
+  });
+
+  it('a pinned serial that is not in the list is device_absent, and the detail carries the raw output', async () => {
+    const raw = 'List of devices attached\nxyz\tdevice\n';
+    const fake = fakeAdb({ devices: raw });
+    const conn = new AdbConnection(profile({ serial: 'abc' }) as never, log, { runner: fake.runner });
+
+    const err = await openError(conn);
+    expect(err.code).toBe('device_absent');
+    expect(err.detail as Record<string, unknown>).toMatchObject({
+      source: 'adb',
+      serial: 'abc',
+      devices: ['xyz'],
+      raw,
+    });
+  });
+
+  it('the adb server mismatch ends up in the detail — as a field of its own', async () => {
+    // adb prints this line on stderr (in the field) → the detail has to carry
+    // it there too, otherwise "Android Studio's adb restarts for no visible
+    // reason" has no paper trail.
+    const line = "adb server version (41) doesn't match this client (40); killing...";
+    const fake = fakeAdb({ devices: 'List of devices attached\nxyz\tdevice\n', devicesStderr: line });
+    const conn = new AdbConnection(profile({ serial: 'abc' }) as never, log, { runner: fake.runner });
+
+    const err = await openError(conn);
+    expect(err.code).toBe('device_absent');
+    expect(err.detail as Record<string, unknown>).toMatchObject({ serverMismatch: line });
+  });
+
+  it('the server mismatch line is no device (it would be a board called "adb" in the state "server")', async () => {
+    const line = "adb server version (41) doesn't match this client (40); killing...";
+    const fake = fakeAdb({
+      devices: [line, 'List of devices attached', 'xyz\tdevice'].join('\n'),
+    });
+    const conn = new AdbConnection(profile({ serial: 'abc' }) as never, log, { runner: fake.runner });
+
+    const err = await openError(conn);
+    expect(err.code).toBe('device_absent');
+    expect(err.detail as Record<string, unknown>).toMatchObject({
+      devices: ['xyz'],
+      serverMismatch: line,
+    });
+  });
+
+  it('the code depends on the state and on nothing else: two boards in the same state get the same code', async () => {
+    // The serial says which board it is ✓ — the state says what is wrong ✓ →
+    // the code is the same for both boards ✓ (a code that changed with the
+    // name of the board would not be a handle ✗).
+    const a = new AdbConnection(profile({ serial: 'abc' }) as never, log, {
+      runner: fakeAdb({ devices: 'List of devices attached\nabc\toffline\n' }).runner,
+    });
+    const b = new AdbConnection(profile({ serial: 'xyz' }) as never, log, {
+      runner: fakeAdb({ devices: 'List of devices attached\nxyz\toffline\n' }).runner,
+    });
+
+    expect((await openError(a)).code).toBe('ADB_DEVICE_OFFLINE');
+    expect((await openError(b)).code).toBe((await openError(a)).code);
+  });
+
+  it('without a pinned serial the state decides the code as well', async () => {
+    const fake = fakeAdb({ devices: 'List of devices attached\nxyz\tunauthorized\n' });
+    const conn = new AdbConnection(profile({}) as never, log, { runner: fake.runner });
+
+    const err = await openError(conn);
+    expect(err.code).toBe('ADB_DEVICE_UNAUTHORIZED');
+  });
+
+  it('without a pinned serial and without any device at all: device_absent', async () => {
+    const fake = fakeAdb({ devices: 'List of devices attached\n' });
+    const conn = new AdbConnection(profile({}) as never, log, { runner: fake.runner });
+
+    const err = await openError(conn);
+    expect(err.code).toBe('device_absent');
   });
 });
 

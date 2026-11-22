@@ -4,7 +4,7 @@ import type { SessionLog } from '../logging/session-log';
 import type { ConnectionProfile } from '../profiles/schema';
 import { deviceKeyOf } from '../profiles/schema';
 import type { TagReading } from '../../shared/tag-reading';
-import { AppError, type ErrorCode } from '../../shared/errors';
+import { AppError, toAppErrorPayload, type AppErrorPayload, type ErrorCode } from '../../shared/errors';
 import type { ActionDef, BoardPack } from './schema';
 import { matchTagPattern } from './vocabulary';
 import { TagStore, type TagSample } from './store';
@@ -75,6 +75,19 @@ export interface TagRuntimeOptions {
   createConnection: (profile: ConnectionProfile, log: SessionLog) => Connection | Promise<Connection>;
   /** Build the session log */
   createLog: (label: string, transport: string) => SessionLog;
+  /**
+   * **Where a failure of the runtime is reported** ✓.
+   *
+   * → The runtime **does not throw** ✓ — a failure goes into `status` ✓
+   *   (contract section 10 ✓: "report 'this board has no board pack'" ✓) →
+   *   → **so it never comes back through an invoke** ✓ → without this hook
+   *   it would be the **only** failure that never reaches the log ✗ and
+   *   never reaches the interface ✗.
+   * → The hook is **optional** ✓ (the tests do not need it ✓).
+   * → A hook that throws is swallowed ✓ — the runtime must not break
+   *   because the reporting broke ✗.
+   */
+  onError?: (payload: AppErrorPayload) => void;
 }
 
 export class TagRuntime {
@@ -172,6 +185,12 @@ export class TagRuntime {
       this.detail = err instanceof Error ? err.message : String(err);
       // The error code comes with it: telling "is the serial line held by another program" relies on the closed codes, not on the message
       this.detailCode = err instanceof AppError ? err.code : undefined;
+      // → **The failure is reported** ✓ (the runtime does not throw ✓ → it
+      //   never comes back through an invoke ✓ → without this it would be
+      //   the only failure that reaches nobody ✓).
+      // → The **board** is in the scope ✓ (it is what tells two failures of
+      //   the same code apart ✓).
+      this.report(err, profile);
       // → **No identity** ✓ (the board was not reached ✓ → the runtime is
       //   not on it ✓).
       this.profileId = undefined;
@@ -456,6 +475,33 @@ export class TagRuntime {
     if (connection === undefined) return;
     await connection.close().catch(() => undefined);
   }
+
+  /**
+   * Hands a failure of the runtime to the reporter.
+   *
+   * → **It never throws** ✓ — a broken reporter must not break the runtime
+   *   ✗ (the runtime has to keep retrying ✓ — that is its job ✓).
+   * → The envelope carries the **board** ✓ — the merge key of the pop-up is
+   *   the code plus the board ✓ (the design record §7.2 ✓).
+   */
+  private report(err: unknown, profile: ConnectionProfile): void {
+    const hook = this.opts.onError;
+    if (hook === undefined) return;
+    try {
+      const payload = toAppErrorPayload(err);
+      hook({
+        ...payload,
+        scope: {
+          ...(payload.scope ?? {}),
+          profileId: profile.id,
+          boardId: deviceKeyOf(profile),
+        },
+      });
+    } catch {
+      // → The reporting is not the runtime's job ✓ → a broken reporter is
+      //   swallowed ✓ → the runtime keeps going ✓.
+    }
+  }
 }
 
 /* ══════════════════════════════════════════════════════════════════
@@ -517,14 +563,19 @@ export function pickCandidates(
 /**
  * Decide whether the port is held by another program.
  *
- * The error code comes first (`PORT_BUSY` is an item of the closed
- * enumeration, `hal/serial.ts` already uses it), and the message match is
- * the fallback — a message match is a fallback, not the main criterion (a
- * criterion that breaks when one word is changed is not a criterion).
+ * ── The code decides, the message never does ──
+ *
+ * → The design record §11 ✓ ("no guessing a reason from the prose" ✓) →
+ *   a criterion that breaks when one word is changed is not a criterion ✓
+ *   → the criterion is the **closed code** ✓.
+ * → `PORT_BUSY` is the code the serial line produces ✓ (`hal/serial.ts` ✓)
+ *   → it is the one fact that says "another program holds the port" ✓ →
+ *   the message only says "the connection failed" ✓ → it decides nothing ✓.
+ *
+ * @param code the error code of the failure (`undefined` = no code at all)
  */
-export function isPortBusy(detail: string, code?: string): boolean {
-  if (code === 'PORT_BUSY') return true;
-  return /is busy|EBUSY|EACCES/i.test(detail);
+export function isPortBusy(code?: ErrorCode): boolean {
+  return code === 'PORT_BUSY';
 }
 
 /**
@@ -595,7 +646,9 @@ export async function startWithRetry(
       }
       if (status.state === 'running') return status;
       last = status;
-      if (isPortBusy(status.detail ?? '', status.detailCode)) {
+      // → **The code decides** ✓ (a candidate whose port is busy is
+      //   skipped ✓ · the detail of the message says nothing about it ✗).
+      if (isPortBusy(status.detailCode)) {
         skipped.add(candidate.profileId);
       }
     }

@@ -211,12 +211,59 @@ describe('the wizard · **the main flow**', () => {
       const conn = {
         ...fakeConnection().connection,
         async open(): Promise<void> {
-          throw new Error('Error opening serial port COM3: Access is denied');
+          // → **The code says it** ✓ — "Access is denied" is EACCES ✓
+          //   (Win32 5 ✓) → `PORT_BUSY` ✓ (the design record §3.5 ✓).
+          throw makeError('PORT_BUSY', 'Error opening serial port COM3: Access is denied');
         },
       } as unknown as Connection;
       const r = await runWizard(
         { port: 'COM3', baudrate: 1500000, boardName: 'x' },
         deps(root, conn),
+      );
+      expect(r.ok).toBe(false);
+      expect(r.firstTruth.kind).toBe('port-unopenable');
+      expect(r.installedDir, 'nothing was written, so nothing may be on disk').toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('**the message does not decide** ✓ (**a text that says "cannot open" but that carries another code is not a port fault** ✓)', async () => {
+    // → **The guard against the regression** ✓ → the catch block used to
+    //   answer `port-unopenable` for **every** failure ✓ → the wrong fault
+    //   was reported ✗ → the person was sent to the wrong place ✗ (the
+    //   fixes are completely different ✓).
+    const root = mkdtempSync(join(tmpdir(), 'wiz-run-'));
+    try {
+      const conn = {
+        ...fakeConnection().connection,
+        async open(): Promise<void> {
+          throw makeError('CONN_TIMEOUT', 'cannot open the board: it timed out');
+        },
+      } as unknown as Connection;
+      const r = await runWizard(
+        { port: 'COM3', baudrate: 1500000, boardName: 'x' },
+        deps(root, conn),
+      );
+      expect(r.ok).toBe(false);
+      expect(r.firstTruth.kind).toBe('no-reply');
+      expect(r.installedDir, 'nothing was written, so nothing may be on disk').toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('**the connection cannot even be built → the kind comes from the code** ✓', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'wiz-run-'));
+    try {
+      const r = await runWizard(
+        { port: 'COM3', baudrate: 1500000, boardName: 'x' },
+        {
+          ...deps(root, fakeConnection().connection),
+          createConnection: () => {
+            throw makeError('PORT_BUSY', 'the serial port COM3 is busy');
+          },
+        },
       );
       expect(r.ok).toBe(false);
       expect(r.firstTruth.kind).toBe('port-unopenable');

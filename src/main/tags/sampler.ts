@@ -30,12 +30,41 @@ export interface ExecRunner {
   exec(command: string, opts?: { timeoutMs?: number }): Promise<ExecResult>;
 }
 
-/** The reason when one round trip fails */
-function reasonForError(err: unknown): ReasonCode {
-  if (err instanceof AppError && err.code === 'CONN_TIMEOUT') return 'timeout';
-  const message = err instanceof Error ? err.message : String(err);
-  if (/timeout|timed out/i.test(message)) return 'timeout';
-  return 'service_down';
+/**
+ * The reason when one round trip fails.
+ *
+ * ── The code decides, the message never does ──
+ *
+ * → The design record §3.2 ✓ (and §11 ✓: "no guessing a reason from the
+ *   prose" ✓) → a criterion that breaks when one word is changed is not a
+ *   criterion ✓ → so the classification looks at the **code** ✓.
+ *
+ * | Code | Reason | What happened |
+ * |---|---|---|
+ * | `CONN_TIMEOUT` | `timeout` | the deadline of the round trip passed |
+ * | `CONN_CLOSED` | `service_down` | the link broke |
+ * | anything else | `service_down` | the board could not be reached |
+ *
+ * → **The reason table of the contract stays as it is** ✓ (`ReasonCode` ✓
+ *   · `docs/spec/01` §2.1.1 ✓) → this function only says **which** of them
+ *   the failure is ✓ — it does not invent a new one ✓.
+ * → The reason `timeout` was **unreachable** before this ✓ (the tag layer
+ *   never produced the code `CONN_TIMEOUT` ✓ → the branch that waits for
+ *   it could never come ✓) → the timeout path of the sampler produces it
+ *   now ✓ (see `sampleGroup` ✓).
+ */
+export function reasonForError(err: unknown): ReasonCode {
+  const code = err instanceof AppError ? err.code : undefined;
+  switch (code) {
+    case 'CONN_TIMEOUT':
+      return 'timeout';
+    // → Listed on its own ✓ (the table of the design record ✓) → it reads
+    //   the same as the default ✓ → but it says what the fact is ✓.
+    case 'CONN_CLOSED':
+      return 'service_down';
+    default:
+      return 'service_down';
+  }
 }
 
 export class TagSampler {
@@ -123,8 +152,19 @@ export class TagSampler {
       if (result.timedOut) {
         // The transport layer may carry a "what to check next" (the first suspect of a serial timeout is the port being held by another program)
         const detail = result.hint ?? 'this round trip timed out (Fact G1: 124 in every case)';
+        // → **The timeout has a code** ✓ — `CONN_TIMEOUT` ✓ (the design
+        //   record §3.2 ✓) → the reason follows the code ✓ → and the branch
+        //   that waits for `CONN_TIMEOUT` is **alive** ✓ (before this, the
+        //   reason was written out by hand here ✓ → nothing ever produced
+        //   that code ✓ → the `timeout` reason of the contract was
+        //   unreachable ✗).
+        // → The hint of the transport goes into the **detail** ✓ (it is
+        //   the raw fact ✓ · the code is the handle ✓).
+        const reason = reasonForError(
+          makeError('CONN_TIMEOUT', detail, { detail: { source: 'connection', raw: detail } }),
+        );
         for (const reader of readers) {
-          this.reportRoundTripFailure(reader, 'timeout', detail);
+          this.reportRoundTripFailure(reader, reason, detail);
         }
         return;
       }

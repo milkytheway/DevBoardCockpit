@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { serialCapabilities, SerialConnection, type SerialPortFactory } from '../../src/main/hal/serial';
+import { classifySerialOpenError } from '../../src/main/hal/serial-errors';
 
 const profile = {
   id: 's', label: 's', transport: 'serial' as const,
@@ -118,6 +119,24 @@ describe('SerialConnection.exec', () => {
     await expect(conn.open()).rejects.toMatchObject({ code: 'PORT_BUSY' });
   });
 
+  it('the failure knows **which board** it is about (the merge key of the pop-up)', async () => {
+    // → **The merge key is the code plus the board** ✓ (the design record
+    //   §7.2 ✓) → without the scope every failure of a code would merge with
+    //   every other failure of that code ✓ → the second board's failure would
+    //   never pop up ✗.
+    const factory: SerialPortFactory = async () => {
+      throw Object.assign(new Error('Resource busy'), { code: 'EBUSY' });
+    };
+    const conn = new SerialConnection(profile, log as never, factory);
+    const error = await conn.open().catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: 'PORT_BUSY',
+      // → The profile of this test names no `device_key` ✓ → the board is
+      //   the profile itself ✓ (`deviceKeyOf` ✓).
+      scope: { profileId: 's', boardId: 's' },
+    });
+  });
+
   it('two concurrent exec calls on one connection are refused (the round trips are mutually exclusive, contract §1.2.1)', async () => {
     // The fake board does not answer → the first exec waits until the timeout and holds the line
     const factory: SerialPortFactory = async () => ({
@@ -191,5 +210,194 @@ describe('SerialConnection.exec', () => {
     const res = await conn.exec('uptime', { timeoutMs: 150 });
     expect(res.exitCode).toBe(124);
     expect(res.timedOut).toBe(true);
+  });
+});
+
+/**
+ * The classification of a serial open failure.
+ *
+ * → The binding layer hands over a **code** ✓ — a number on Windows ✓, an
+ *   errno on POSIX ✓ → the classifier **transcribes** it ✓ → it never
+ *   **guesses from a sentence** ✓.
+ */
+describe('classifySerialOpenError', () => {
+  it('an errno on the error object: ENOENT → the port does not exist', () => {
+    const err = Object.assign(
+      new Error('Error: No such file or directory, cannot open /dev/ttyS0'),
+      { code: 'ENOENT' },
+    );
+    expect(classifySerialOpenError(err)).toMatchObject({
+      failure: 'port-not-found',
+      code: 'SERIAL_PORT_NOT_FOUND',
+      rawCode: 'ENOENT',
+    });
+  });
+
+  it('the Windows name "Invalid handle" carries the code **6** (ERROR_INVALID_HANDLE — **not** 21, which is ERROR_NOT_READY)', () => {
+    // → The number behind the name is the **constant of Windows** ✓ → 6 is
+    //   `ERROR_INVALID_HANDLE` ✓ → 21 is `ERROR_NOT_READY` ✓ ("the device is
+    //   not ready" ✓) → recording 21 would be a code the tool never
+    //   reported ✗.
+    const err = new Error('Error opening serial port COM3: Invalid handle');
+    expect(classifySerialOpenError(err)).toMatchObject({
+      failure: 'unclassified',
+      code: 'UNCLASSIFIED',
+      rawCode: 6,
+    });
+  });
+
+  it('an errno on the error object: EBUSY → the port is held by another program', () => {
+    const err = Object.assign(
+      new Error('Error: Device or resource busy, cannot open /dev/ttyS0'),
+      { code: 'EBUSY' },
+    );
+    expect(classifySerialOpenError(err)).toMatchObject({
+      failure: 'busy',
+      code: 'PORT_BUSY',
+      rawCode: 'EBUSY',
+    });
+  });
+
+  it('an errno on the error object: EACCES → the port is busy (the permission was refused)', () => {
+    const err = Object.assign(
+      new Error('Error: Permission denied, cannot open /dev/ttyS0'),
+      { code: 'EACCES' },
+    );
+    expect(classifySerialOpenError(err)).toMatchObject({
+      failure: 'busy',
+      code: 'PORT_BUSY',
+      rawCode: 'EACCES',
+    });
+  });
+
+  it('Win32 2 (the file was not found) → the port does not exist', () => {
+    // The message of the binding layer on Windows is built by the tool's own
+    // switch over GetLastError(): "Opening COM3: Unknown error code 2".
+    expect(classifySerialOpenError(new Error('Opening COM3: Unknown error code 2'))).toMatchObject({
+      failure: 'port-not-found',
+      code: 'SERIAL_PORT_NOT_FOUND',
+      rawCode: 2,
+    });
+  });
+
+  it('Win32 5 (the access was refused) → the port is busy', () => {
+    expect(classifySerialOpenError(new Error('Opening COM3: Unknown error code 5'))).toMatchObject({
+      failure: 'busy',
+      code: 'PORT_BUSY',
+      rawCode: 5,
+    });
+  });
+
+  it('Win32 32 (the sharing violation) → the port is busy — **this is the case the old criterion missed**', () => {
+    // ERROR_SHARING_VIOLATION = 32: another program holds the port.
+    // The old criterion was /busy|denied/i → "Unknown error code 32" holds
+    // neither → **the most common cause of all was reported as a vague
+    // "cannot open"** → the user was sent looking in the wrong direction.
+    expect(classifySerialOpenError(new Error('Opening COM3: Unknown error code 32'))).toMatchObject({
+      failure: 'busy',
+      code: 'PORT_BUSY',
+      rawCode: 32,
+    });
+  });
+
+  it('a Win32 code this software does not know (21) → unclassified, and the number is kept', () => {
+    const classification = classifySerialOpenError(new Error('Opening COM3: Unknown error code 21'));
+    expect(classification.failure).toBe('unclassified');
+    expect(classification.code).toBe('UNCLASSIFIED');
+    // → The number is not thrown away ✓ — it is the fact the tool reported ✓
+    //   (it is what an agent needs to look the failure up ✓).
+    expect(classification.rawCode).toBe(21);
+  });
+
+  it('the Win32 names the tool prints → the port does not exist / the port is busy', () => {
+    expect(classifySerialOpenError(new Error('Opening COM3: File not found'))).toMatchObject({
+      failure: 'port-not-found',
+      code: 'SERIAL_PORT_NOT_FOUND',
+    });
+    expect(classifySerialOpenError(new Error('Opening COM3: Access denied'))).toMatchObject({
+      failure: 'busy',
+      code: 'PORT_BUSY',
+    });
+  });
+
+  it('the POSIX texts (strerror) → the port does not exist / the port is busy / the port is busy', () => {
+    expect(classifySerialOpenError(new Error('Error: No such file or directory, cannot open /dev/ttyS0'))).toMatchObject({
+      failure: 'port-not-found',
+      code: 'SERIAL_PORT_NOT_FOUND',
+    });
+    expect(classifySerialOpenError(new Error('Error: Device or resource busy, cannot open /dev/ttyS0'))).toMatchObject({
+      failure: 'busy',
+      code: 'PORT_BUSY',
+    });
+    expect(classifySerialOpenError(new Error('Error: Permission denied, cannot open /dev/ttyS0'))).toMatchObject({
+      failure: 'busy',
+      code: 'PORT_BUSY',
+    });
+  });
+
+  it('a sentence without a code in it → unclassified (**no guessing from prose**)', () => {
+    // "cannot open" is a phrase, not a code. The old criterion matched
+    // sentences → this one does not → the tool said something this software
+    // does not know → the code says exactly that.
+    const classification = classifySerialOpenError(new Error('cannot open the serial port'));
+    expect(classification.failure).toBe('unclassified');
+    expect(classification.code).toBe('UNCLASSIFIED');
+  });
+
+  it('the message of the tool is carried on unchanged (the verbatim text)', () => {
+    const message = 'Opening COM3: Unknown error code 32';
+    expect(classifySerialOpenError(new Error(message)).raw).toBe(message);
+  });
+});
+
+/**
+ * What the connection hands out when the port does not open.
+ */
+describe('SerialConnection.open', () => {
+  it('a port that does not exist → SERIAL_PORT_NOT_FOUND (the port is named, the raw text is kept)', async () => {
+    // The real binding layer on Windows throws a **plain Error with only a
+    // message** — no errno, no code property. The message is built by the
+    // tool's own switch over GetLastError().
+    const factory: SerialPortFactory = async () => {
+      throw new Error('Opening COM3: File not found');
+    };
+    const conn = new SerialConnection(profile, log as never, factory);
+    await expect(conn.open()).rejects.toMatchObject({
+      code: 'SERIAL_PORT_NOT_FOUND',
+      detail: {
+        source: 'serial',
+        port: 'COM3',
+        raw: 'Opening COM3: File not found',
+      },
+    });
+    // The message names the port (RF-5: name the object, not a vague "failed")
+    await expect(conn.open()).rejects.toThrow(/COM3/);
+  });
+
+  it('a port that another program holds → PORT_BUSY (the Win32 code is kept)', async () => {
+    const factory: SerialPortFactory = async () => {
+      throw new Error('Opening COM3: Unknown error code 32');
+    };
+    const conn = new SerialConnection(profile, log as never, factory);
+    await expect(conn.open()).rejects.toMatchObject({
+      code: 'PORT_BUSY',
+      detail: { source: 'serial', port: 'COM3', rawCode: 32 },
+    });
+    await expect(conn.open()).rejects.toThrow(/COM3/);
+  });
+
+  it('a failure this software does not classify → UNCLASSIFIED (the raw message is kept)', async () => {
+    const factory: SerialPortFactory = async () => {
+      throw new Error('cannot open the serial port');
+    };
+    const conn = new SerialConnection(profile, log as never, factory);
+    await expect(conn.open()).rejects.toMatchObject({
+      code: 'UNCLASSIFIED',
+      detail: {
+        source: 'serial',
+        port: 'COM3',
+        raw: 'cannot open the serial port',
+      },
+    });
   });
 });

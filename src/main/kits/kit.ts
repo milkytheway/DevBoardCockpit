@@ -87,7 +87,9 @@ export interface BoardKit {
 
 function fail(message: string, source: string, detail?: unknown): never {
   throw makeError('IPC_INVALID_PAYLOAD', message, {
-    detail: { source, ...(detail === undefined ? {} : { detail }) },
+    // → `source` is the **discriminator** of the detail ✓ → the file the kit
+    //   came from is the **target** ✓.
+    detail: { ...(detail === undefined ? {} : { detail }), source: 'generic', target: source },
   });
 }
 

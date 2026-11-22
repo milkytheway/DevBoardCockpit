@@ -2,9 +2,17 @@ import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TagRuntime } from '../../src/main/tags/runtime';
+import {
+  TagRuntime,
+  isPortBusy,
+  pickCandidates,
+  startWithRetry,
+  RETRY_BACKOFF_MS,
+  type RuntimeStatus,
+} from '../../src/main/tags/runtime';
 import type { ConnectionProfile } from '../../src/main/profiles/schema';
 import type { ExecResult } from '../../src/main/hal/connection';
+import type { ErrorCode } from '../../src/shared/errors';
 
 /**
  * The tag runtime (the layer that **wires the library of M3/M4 into the
@@ -394,5 +402,92 @@ describe('TagRuntime · the commit', () => {
     // → **The same order of magnitude** ✓ (not twice as much ✓)
     expect(afterSecond).toBeLessThan(afterFirst * 3);
     runtime.stop();
+  });
+});
+
+/**
+ * **The criterion of a busy port — the code decides ✓.**
+ *
+ * → The design record §11 ✓ ("no guessing a reason from the prose" ✓) →
+ *   the criterion used to match the **message** ✓ (`/is busy|EBUSY|EACCES/i` ✓)
+ *   → one word of the wording was enough to get it wrong ✓.
+ */
+describe('the criterion of a busy port · **the code decides** ✓', () => {
+  it('`PORT_BUSY` → the port is held by another program ✓', () => {
+    expect(isPortBusy('PORT_BUSY')).toBe(true);
+  });
+
+  it('**another code is not a busy port** ✓', () => {
+    expect(isPortBusy('CONN_OPEN_FAILED')).toBe(false);
+    expect(isPortBusy('CONN_CLOSED')).toBe(false);
+    expect(isPortBusy('SERIAL_PORT_NOT_FOUND')).toBe(false);
+    expect(isPortBusy(undefined)).toBe(false);
+  });
+
+  it('**a message is not a code** ✓ (**a text that says "is busy" decides nothing** ✓)', () => {
+    // → The criterion does not read the prose any more ✓ → a caller that
+    //   hands in a text gets "no" ✓ (the type says it cannot happen ✓ —
+    //   the parameter is an `ErrorCode` ✓).
+    expect(isPortBusy('serial port COM3 is busy' as unknown as ErrorCode)).toBe(false);
+    expect(isPortBusy('EBUSY: the port is busy' as unknown as ErrorCode)).toBe(false);
+  });
+});
+
+/**
+ * **The consequence of the criterion: which candidate is tried again.**
+ *
+ * → The serial policy (the user ruled on 2026-11-14 ✓): a candidate whose
+ *   port is busy is skipped ✓ and not tried again ✓ — **what holds the port
+ *   is another program** ✓ → waiting for it to exit is the only thing that
+ *   helps ✓.
+ * → → **Only the code says that** ✓ → a failure that merely *mentions* a
+ *   busy port must not take the candidate out of the running ✓.
+ */
+describe('the runtime · the retry · **only the code skips a candidate** ✓', () => {
+  const candidateProfile = (id: string): ConnectionProfile => ({
+    id,
+    label: id,
+    transport: 'adb',
+    board_pack: 'rk3588-atk',
+    options: {},
+  });
+
+  it('**a candidate whose code is `PORT_BUSY` is not tried again** ✓', async () => {
+    const attempts: string[] = [];
+    const runtime = {
+      async start(p: ConnectionProfile): Promise<RuntimeStatus> {
+        attempts.push(p.id);
+        return {
+          state: 'error',
+          detail: 'the serial port COM3 is busy',
+          detailCode: 'PORT_BUSY',
+        };
+      },
+    };
+
+    await startWithRetry(runtime, pickCandidates([candidateProfile('serial')]), {
+      sleep: async () => undefined,
+    });
+
+    expect(attempts).toHaveLength(1);
+  });
+
+  it('**a candidate whose detail says "busy" but that carries no code is tried again** ✓', async () => {
+    // → **The guard against the regression** ✓ → the old criterion matched
+    //   the text ✓ → this candidate was dropped from the running ✓ → the
+    //   panel stayed empty ✗ (the board may well have come up later ✓).
+    const attempts: string[] = [];
+    const runtime = {
+      async start(p: ConnectionProfile): Promise<RuntimeStatus> {
+        attempts.push(p.id);
+        return { state: 'error', detail: 'the serial port COM3 is busy' };
+      },
+    };
+
+    await startWithRetry(runtime, pickCandidates([candidateProfile('serial')]), {
+      sleep: async () => undefined,
+    });
+
+    expect(attempts).toHaveLength(RETRY_BACKOFF_MS.length + 1);
   });
 });

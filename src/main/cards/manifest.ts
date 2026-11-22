@@ -98,7 +98,9 @@ interface Ctx {
 
 function fail(ctx: Ctx, message: string, detail?: Record<string, unknown>): never {
   throw makeError('PACK_INVALID', `card pack ${ctx.source}: ${message}`, {
-    detail: { source: ctx.source, ...(detail ?? {}) },
+    // → `source` is the **discriminator** of the detail ✓ (which layer
+    //   produced it ✓) → the file it came from is the **target** ✓.
+    detail: { ...(detail ?? {}), source: 'generic', target: ctx.source },
   });
 }
 
