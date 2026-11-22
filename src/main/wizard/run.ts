@@ -309,14 +309,21 @@ export async function runWizard(
    */
   const failedToOpen = (err: unknown): WizardResult => {
     const message = err instanceof Error ? err.message : String(err);
-    const kind = kindForError(err);
+    // → **The connection did not come up** ✓ → that is the fact ✓ → the kind
+    //   is `port-unopenable` ✓ (**not** "the board said nothing" ✗ — the
+    //   board never got the chance to say anything ✗ → the wording is
+    //   transport-specific ✓ (`cannotOpen` ✓) → and the wiring turns it into
+    //   'connection-failed' for the ADB line ✓).
+    // → The **phase** decides the kind ✓ (the talk path has its own table ✓
+    //   → `kindForError` ✓ → there `CONN_TIMEOUT` has to stay 'no-reply' ✓).
+    const code = codeOf(err);
     return {
       ok: false,
-      firstTruth: { ok: false, kind, detail: message },
-      message:
-        kind === 'port-unopenable'
-          ? cannotOpen(message)
-          : `**the board said nothing** ✓ —— ${message}`,
+      firstTruth: { ok: false, kind: 'port-unopenable', detail: message },
+      message: cannotOpen(message),
+      // → **The code of the layer** ✓ (the precise one ✓) → the log and the
+      //   pop-up name the fact ✓ instead of "unclassified" ✗.
+      ...(code === undefined ? {} : { code }),
     };
   };
   const provisionalName =

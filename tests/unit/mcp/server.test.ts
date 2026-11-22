@@ -443,6 +443,17 @@ describe('MCP · the three workflow tools', () => {
 });
 
 describe('MCP · the failure envelope (the code behind the same body)', () => {
+  it('**the body the agent sees carries no code** ✓ (the code is host-side ✓)', async () => {
+    const { server: mcp } = collectingServer();
+    const { text } = await callTool(mcp, 'run_workflow', { id: 'nobody.run' });
+    const body = JSON.parse(text) as { ok?: boolean; reason?: string; code?: string };
+    expect(body.ok).toBe(false);
+    // → **The contract §4 does not change** ✓ → the agent gets the closed
+    //   reason vocabulary ✓ and nothing else ✓ → the code is for the host ✓
+    //   (the log ✓ · the pop-up ✓).
+    expect(body.code).toBeUndefined();
+  });
+
   it('**a failing tool still answers `{ok:false, reason}`** ✓ (the contract §4 does not change ✓)', async () => {
     const { server: mcp, errors } = collectingServer();
     const { text } = await callTool(mcp, 'run_workflow', { id: 'nobody.run' });

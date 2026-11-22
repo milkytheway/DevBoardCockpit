@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import { envelopeOf } from './error-envelope';
+import type { ReportError } from './data';
 import type { FileEndpointInfo } from '../../shared/ipc-contract';
 
 /**
@@ -25,6 +27,12 @@ export function useFileEndpoint(
   enabled: boolean,
   /** The board that is current ✓ (`null` = none ✓) — the endpoint follows it ✓ */
   boardKey: string | null,
+  /**
+   * **The one exit** ✓ — the failure of the endpoint goes there ✓ (the page
+   * says *where* it happened ✓ · the exit says *what* it was ✓ · the code ✓
+   * · the log ✓ · the activity log ✓).
+   */
+  reportError?: ReportError,
 ): {
   endpoint: FileEndpointInfo | null;
   busy: boolean;
@@ -63,13 +71,16 @@ export function useFileEndpoint(
         setEndpoint(null);
         setError(cause instanceof Error ? cause.message : String(cause));
         setBusy(false);
+        // → **And it goes to the one exit** ✓ (without it the failure would
+        //   exist only in this line of the page ✗ → no code ✓ → no log ✓).
+        reportError?.(envelopeOf(cause));
       });
     return () => {
       disposed = true;
     };
     // → **The board changed** ✓ → the endpoint has to be asked again ✓ (the
     //   links of another board are not the links of this one ✓).
-  }, [enabled, boardKey, nonce]);
+  }, [enabled, boardKey, nonce, reportError]);
 
   return { endpoint, busy, error, refresh };
 }

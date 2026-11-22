@@ -10,7 +10,9 @@
  *   → therefore the **names are frozen** ✓ (`npm test` guards them with a
  *   snapshot ✓ — renaming a code is a contract change ✓).
  * → The codes that coincide with the contract's reason table
- *   (`docs/spec/01-tag-contract.md` §2.1.1) **use the contract's names**
+ *   (`docs/spec/01-tag-contract.md` §2.1.1 for the reading reasons ✓ and
+ *   `docs/spec/04-mcp-tools.md` §4.1 for `denied` ✓) **use the contract's
+ *   names**
  *   ✓ — the AI must not get two dialects it has to translate between ✓
  *   (the same rule as `tag-reading.ts` ✓).
  * → The codes of the connection failures are **made up here** ✓ and carry a
@@ -33,7 +35,7 @@
  * | Family | Shape | Meaning |
  * |---|---|---|
  * | the old ones | `CONN_*`, `PORT_BUSY`, `TERM_NOT_FOUND`, … | frozen since 0.1.0 |
- * | the contract's reason names | `not_found`, `denied`, `timeout`, `device_absent` | the same fact, the same name as `docs/spec/01` §2.1.1 |
+ * | the contract's names | `not_found`, `denied`, `timeout`, `device_absent` | the same fact, the same name as the contract uses (`docs/spec/01` §2.1.1 for the three reading reasons ✓ · `docs/spec/04` §4.1 for `denied` ✓) |
  * | the transport ones | `SSH_*`, `ADB_*`, `SERIAL_*` | a fact the tool reported about the connection |
  *
  * `UNCLASSIFIED` is the landing place of everything this software does not
@@ -51,7 +53,8 @@ export type ErrorCode =
   | 'PACK_INVALID'
   | 'IPC_INVALID_PAYLOAD'
   | 'INTERNAL'
-  /* ── the names of the contract's reason table (spec/01 §2.1.1) ── */
+  /* ── the names the contract uses (spec/01 §2.1.1 ✓ · `denied` is the
+       action reason of spec/04 §4.1 ✓ — two tables, do not mix them ✓) ── */
   | 'not_found'
   | 'denied'
   | 'timeout'

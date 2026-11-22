@@ -58,6 +58,9 @@ describe('the error code table', () => {
     // → The contract's reason table (docs/spec/01 §2.1.1) says: the AI must
     //   not get two dialects it has to translate between.
     // → So the four overlapping facts keep the contract's names.
+    // → Three of them are the reading reasons of `docs/spec/01` §2.1.1 ✓ and
+    //   `denied` is the action reason of `docs/spec/04` §4.1 ✓ — two tables,
+    //   do not mix them ✓.
     const contractNames = ['not_found', 'denied', 'timeout', 'device_absent'];
     for (const name of contractNames) {
       expect(ERROR_CODES).toContain(name);

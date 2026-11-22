@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CardInstanceInfo } from '../../shared/ipc-contract';
-import { wizardFailureEnvelope } from './BoardSetup';
 import { BoardWizardDialog } from './BoardWizardDialog';
 import { CommandPalette, type Command } from './CommandPalette';
 import { DetailPanel } from './detail/DetailPanel';
@@ -210,7 +209,8 @@ export function Shell(): JSX.Element {
   // → **The link that carries the files** ✓ — the host picks it ✓ (ADB →
   //   SSH → serial ✓) → **the files page does not need a terminal** ✓.
   const boardKey = currentBoard(connections);
-  const fileEndpoint = useFileEndpoint(page === 'files', boardKey);
+  // → **The one exit** ✓ (the failure of the endpoint goes there ✓).
+  const fileEndpoint = useFileEndpoint(page === 'files', boardKey, reportError);
 
   // → **The connection the runtime is on changed** ✓ → the instances of the
   //   cards carry the new connection id ✓ and the host re-bound the cells of
@@ -771,15 +771,11 @@ export function Shell(): JSX.Element {
         <BoardWizardDialog
           run={(input) =>
             window.cockpit.wizardRun(input).then((outcome) => {
-              // → The wizard has its **own** kinds ✓ and its own wording ✓
-              //   → the kind goes through the one table ✓ and the failure
-              //   comes out of the one exit ✓ (the code is what the agent
-              //   gets ✓).
-              if (!outcome.ok && outcome.kind !== 'ok') {
-                reportError(
-                  wizardFailureEnvelope(outcome.kind, outcome.message, outcome.code),
-                );
-              }
+              // → **The failure is reported by the host** ✓ (the wizard
+              //   returns an outcome ✓ → the invoke does **not** fail ✓ →
+              //   the host pushes the envelope over `IPC.errorReport` ✓) →
+              //   reporting it here as well would be a second line in the
+              //   activity log ✗ and a second pop-up ✗.
               return outcome;
             })
           }

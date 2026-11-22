@@ -16,7 +16,7 @@
  *
  * | Rule | Why |
  * |---|---|
- * | A reason that coincides with the contract's reason table keeps the contract's name | the AI must not get two dialects (`docs/spec/01` §2.1.1) |
+ * | A reason that coincides with a reason table of the contract keeps the contract's name | the AI must not get two dialects (`docs/spec/01` §2.1.1 for the reading reasons ✓ · `denied` is the action reason of `docs/spec/04` §4.1 ✓) |
  * | A reason that has no entry lands on `UNCLASSIFIED` | `INTERNAL` means "not an AppError" — putting a workflow's `unknown_method` in there throws away the only useful information the agent has |
  * | **The original reason is kept in the detail** | the code alone does not say what the tool actually said |
  *

@@ -79,7 +79,8 @@ const ENTRIES = {
     'zh-Hans': '发生了内部错误。',
     en: 'An internal failure occurred.',
   },
-  /* ── the names of the contract's reason table (spec/01 §2.1.1) ── */
+  /* ── the names the contract uses (spec/01 §2.1.1 ✓ · `denied` is the
+       action reason of spec/04 §4.1 ✓ — two tables, do not mix them ✓) ── */
   not_found: {
     'zh-Hans': '请求的对象不存在。',
     en: 'The requested object does not exist.',

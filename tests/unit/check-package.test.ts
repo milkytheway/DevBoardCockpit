@@ -25,7 +25,14 @@
  *   changed by `cp`** — unreliable).
  */
 import { describe, it, expect } from 'vitest';
-import { compareCards, compareBundle, compareBundledAdb, BUNDLED_ADB_FILES } from '../../scripts/check-package';
+import {
+  compareCards,
+  compareBundle,
+  compareBundledAdb,
+  compareBundledAdbHashes,
+  BUNDLED_ADB_FILES,
+  BUNDLED_ADB_SHA256,
+} from '../../scripts/check-package';
 
 describe('the self-check of the package · the built-in cards', () => {
   it('**the two sides are identical → it passes**', () => {
@@ -123,5 +130,32 @@ describe('the self-check of the package · the bundled adb', () => {
 
   it('**the notice of the licence travels with the binaries**', () => {
     expect(BUNDLED_ADB_FILES).toContain('NOTICE.txt');
+  });
+});
+
+describe('the self-check of the package · the content of the bundled adb', () => {
+  it('**the right content → it passes**', () => {
+    const r = compareBundledAdbHashes(BUNDLED_ADB_SHA256, BUNDLED_ADB_SHA256);
+    expect(r.ok).toBe(true);
+    expect(r.wrong).toEqual([]);
+  });
+
+  it('**a file of the right name and the wrong content → it fails** (a corrupted adb does not start)', () => {
+    const corrupted = { ...BUNDLED_ADB_SHA256, 'adb.exe': '0000000000000000000000000000000000000000000000000000000000000000' };
+    const r = compareBundledAdbHashes(BUNDLED_ADB_SHA256, corrupted);
+    expect(r.ok).toBe(false);
+    expect(r.wrong).toEqual(['adb.exe']);
+  });
+
+  it('**a file that is missing → it fails**', () => {
+    const partial = { ...BUNDLED_ADB_SHA256 };
+    delete partial['AdbWinApi.dll'];
+    const r = compareBundledAdbHashes(BUNDLED_ADB_SHA256, partial);
+    expect(r.ok).toBe(false);
+    expect(r.wrong).toContain('AdbWinApi.dll');
+  });
+
+  it('**every file of the table has a hash**', () => {
+    expect(Object.keys(BUNDLED_ADB_SHA256).sort()).toEqual([...BUNDLED_ADB_FILES].sort());
   });
 });

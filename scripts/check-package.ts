@@ -24,6 +24,7 @@
  * Usage: `npm run check:package` (after `npm run dist`)
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { PRELOAD_FILE } from '../src/shared/build-layout';
@@ -125,6 +126,24 @@ export const BUNDLED_ADB_FILES: readonly string[] = [
 ];
 
 /**
+ * The sha256 of every file of the bundled adb ✓.
+ *
+ * → The **names** alone are not enough ✓ (a file of the right name and the
+ *   wrong content ✓ would pass ✓ → and a corrupted adb that does not start
+ *   ✓ is exactly the failure this check exists for ✓).
+ * → The hashes are of the **shipped files** ✓ (the hash of the source
+ *   archive would say nothing about them ✓).
+ * → They are of platform-tools r33.0.3 ✓ (the official Google release ✓).
+ */
+export const BUNDLED_ADB_SHA256: Readonly<Record<string, string>> = {
+  'adb.exe': 'bce1f6f6f6532266837b66d719bfbd177d406d6d7d8d5adfd5e7c59fcde651a5',
+  'AdbWinApi.dll': 'd60103a5e99bc9888f786ee916f5d6e45493c3247972cb053833803de7e95cf9',
+  'AdbWinUsbApi.dll': '25207c506d29c4e8dceb61b4bd50e8669ba26012988a43fbf26a890b1e60fc97',
+  'NOTICE.txt': 'df5fb9fbfa6764fdf6b4fe484f4884537b9bd6ddc3e6a51590a313835c310bed',
+  'source.properties': '16f09ff68887d7c5eebd7c9642101ba2ec691e40cc78ccbfc0bb032f50ab99b2',
+};
+
+/**
  * Are all the files of the bundled adb there? (a **pure function** — easy to
  * test).
  *
@@ -138,6 +157,27 @@ export function compareBundledAdb(
 ): { ok: boolean; missing: string[] } {
   const missing = required.filter((name) => !present.includes(name));
   return { ok: missing.length === 0, missing };
+}
+
+/**
+ * Do the files of the bundled adb have the **right content**? (a **pure
+ * function** — easy to test).
+ *
+ * → The names alone do not say what the files are ✓ → a file of the right
+ *   name and the wrong content ✓ would pass ✓ → and a corrupted adb that
+ *   does not start ✓ is exactly the failure this check exists for ✓.
+ *
+ * @param expected the sha256 of every file (the map ✓)
+ * @param actual the sha256 of every file that was found (the map ✓)
+ */
+export function compareBundledAdbHashes(
+  expected: Readonly<Record<string, string>>,
+  actual: Readonly<Record<string, string>>,
+): { ok: boolean; wrong: string[] } {
+  const wrong = Object.entries(expected)
+    .filter(([name, hash]) => actual[name] !== hash)
+    .map(([name]) => name);
+  return { ok: wrong.length === 0, wrong };
 }
 
 /** The header of the asar: the file list (path → {size, offset, ...}) */
@@ -398,6 +438,25 @@ function main(): void {
       ? `all ${bundledPresent.length} files are there: ${BUNDLED_ADB_FILES.join(', ')}`
       : `**${bundledCmp.missing.length} are missing** (${bundledCmp.missing.join(', ')}) ` +
         '→ `extraResources` does not carry `vendor/platform-tools` → **a clean install cannot start the ADB**',
+  });
+
+  // → **The content as well** ✓ (the names alone do not say what the files
+  //   are ✓ → a corrupted adb that does not start ✓ is exactly the failure
+  //   this check exists for ✓).
+  const bundledHashes: Record<string, string> = {};
+  for (const name of BUNDLED_ADB_FILES) {
+    const file = join(bundledDir, name);
+    if (!existsSync(file)) continue;
+    bundledHashes[name] = createHash('sha256').update(readFileSync(file)).digest('hex');
+  }
+  const hashCmp = compareBundledAdbHashes(BUNDLED_ADB_SHA256, bundledHashes);
+  checks.push({
+    what: 'the bundled adb has the **right content** (the sha256 of every file)',
+    ok: hashCmp.ok,
+    detail: hashCmp.ok
+      ? `all ${BUNDLED_ADB_FILES.length} files match the hash of platform-tools r33.0.3`
+      : `**${hashCmp.wrong.length} have the wrong content** (${hashCmp.wrong.join(', ')}) ` +
+        '→ the adb of the product is not the adb of the release',
   });
 
   // ── Were the native modules **unpacked** (unpacked = the runtime does not

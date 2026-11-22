@@ -102,7 +102,11 @@ export class BootLogCapture {
         );
         const text = trimSerialBootLog(result.stdout);
         if (text.length === 0) {
-          throw makeError('device_absent', 'the board answered, but the boot log is empty');
+          // → **The board answered** ✓ → it is **not** absent ✓ → the log
+          //   is empty ✓ → a fact this software does not classify ✓
+          //   (`UNCLASSIFIED` ✓) → the card says "read failed" ✓ and not
+          //   "the board is not connected" ✗.
+          throw makeError('UNCLASSIFIED', 'the board answered, but the boot log is empty');
         }
         return this.persist(text, startedAt);
       } finally {

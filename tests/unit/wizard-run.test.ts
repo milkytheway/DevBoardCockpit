@@ -246,8 +246,36 @@ describe('the wizard · **the main flow**', () => {
         deps(root, conn),
       );
       expect(r.ok).toBe(false);
-      expect(r.firstTruth.kind).toBe('no-reply');
+      // → **The phase decides the kind** ✓ (the connection did not come up ✓
+      //   → that is the fact ✓) → and the **code** keeps the precise one ✓
+      //   (the timeout ✓ — the kind alone is too coarse ✓).
+      expect(r.firstTruth.kind).toBe('port-unopenable');
+      expect(r.code).toBe('CONN_TIMEOUT');
       expect(r.installedDir, 'nothing was written, so nothing may be on disk').toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('**the talk path decides by the code** ✓ (a connection that answered but did not reply is not a port fault ✓)', async () => {
+    // → **The two phases are two different faults** ✓ (the design record
+    //   §3.3 ✓): the connection that could not be opened ✓ and the board
+    //   that did not answer ✓.
+    const root = mkdtempSync(join(tmpdir(), 'wiz-run-'));
+    try {
+      const conn = {
+        ...fakeConnection().connection,
+        async exec(): Promise<never> {
+          throw makeError('CONN_TIMEOUT', 'the round trip did not come back');
+        },
+      } as unknown as Connection;
+      const r = await runWizard(
+        { port: 'COM3', baudrate: 1500000, boardName: 'x' },
+        deps(root, conn),
+      );
+      expect(r.ok).toBe(false);
+      expect(r.firstTruth.kind).toBe('no-reply');
+      expect(r.code).toBe('CONN_TIMEOUT');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

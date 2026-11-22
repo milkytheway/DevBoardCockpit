@@ -1,7 +1,14 @@
 import { MCP_PROTOCOL_VERSION } from './security';
 import { projectRunStatusForAgent } from './view';
 import { codeForReason, reasonDetail } from '../../shared/error-reasons';
-import { AppError, isRetryable, type AppErrorPayload, type ErrorCode, type ErrorDetail } from '../../shared/errors';
+import {
+  AppError,
+  ERROR_CODES,
+  isRetryable,
+  type AppErrorPayload,
+  type ErrorCode,
+  type ErrorDetail,
+} from '../../shared/errors';
 import type { WorkflowService } from '../workflows/service';
 import type { WorkflowPack } from '../workflows/format';
 import type { PermissionStore } from '../permissions/policy';
@@ -211,10 +218,18 @@ export class McpServer {
               toolFailureEnvelope(reason, {
                 message: failureTextOf(value),
                 tool: params.name,
+                // → **The code the tool carried** ✓ (host-side ✓) → the
+                //   envelope is precise ✓ and the body stays as it is ✓.
+                ...(failureCodeOf(value) === undefined ? {} : { code: failureCodeOf(value) }),
               }),
             );
           }
-          return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }], isError: false };
+          // → **The body the agent sees has no code** ✓ (the contract ✓).
+          const body =
+            reason !== undefined && typeof value === 'object' && value !== null
+              ? agentBody(value as McpFailure)
+              : value;
+          return { content: [{ type: 'text', text: JSON.stringify(body, null, 2) }], isError: false };
         } catch (err) {
           // **The tool failed** → a result with `isError: true` ✓ (not a protocol error ✓ — the specification §"Tool Execution Errors" ✓)
           const reason = reasonOf(err);
@@ -323,10 +338,39 @@ export interface McpFailure {
   ok: false;
   reason: McpReason;
   detail?: string;
+  /**
+   * **The code of the failure** ✓ — **host-side only** ✓.
+   *
+   * → The body the agent sees does **not** carry it ✓ (the plan: "the codes
+   *   go into the MCP is another thing" ✓ → the contract `spec/04` §4 stays
+   *   as it is ✓) → the server **strips it** before it answers ✓.
+   * → Without it ✓ the code of a failure that a tool caught itself would be
+   *   lost ✓ (the reason is collapsed to `failed` ✓ → the envelope would say
+   *   `UNCLASSIFIED` ✓ → the log and the pop-up would lose the fact ✓).
+   */
+  code?: ErrorCode;
 }
 
-function failure(reason: McpReason, detail?: string): McpFailure {
-  return { ok: false, reason, ...(detail === undefined ? {} : { detail }) };
+function failure(reason: McpReason, detail?: string, code?: ErrorCode): McpFailure {
+  return {
+    ok: false,
+    reason,
+    ...(detail === undefined ? {} : { detail }),
+    ...(code === undefined ? {} : { code }),
+  };
+}
+
+/**
+ * The body the agent sees ✓ — **without the host-side code** ✓.
+ *
+ * → The code is for the host ✓ (the log ✓ · the pop-up ✓) → the agent gets
+ *   the closed reason vocabulary of the contract ✓ and nothing else ✓.
+ */
+function agentBody(value: McpFailure): McpFailure {
+  const body = { ...value };
+  // → **The code is host-side** ✓ → it does not go to the agent ✓.
+  delete body.code;
+  return body;
 }
 
 /* ══════════════════════════════════════════════════════════════════
@@ -408,6 +452,15 @@ export function toolFailureEnvelope(
  *   (`validate_card` on an invalid card ✓ → the tool did its job ✓ → it is
  *   not an error of the tool ✗).
  */
+/** The host-side code of a failure value ✓ (`undefined` when there is none ✓) */
+function failureCodeOf(value: unknown): ErrorCode | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const code = (value as { code?: unknown }).code;
+  return typeof code === 'string' && (ERROR_CODES as readonly string[]).includes(code)
+    ? (code as ErrorCode)
+    : undefined;
+}
+
 export function failureReasonOf(value: unknown): string | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const record = value as { ok?: unknown; reason?: unknown };
@@ -736,7 +789,16 @@ function buildTools(deps: McpServerDeps): Map<string, McpToolImpl> {
           pack = workflows.pack(id);
         } catch (err) {
           return withVersion(
-            failure(reasonOf(err), err instanceof Error ? err.message : String(err)),
+            failure(
+              // → **`busy` is in the closed table of the contract** ✓
+              //   (`spec/04` §4.1 ✓ — "the same thing is already running" ✓)
+              //   → the reason names the fact ✓ → the envelope gets
+              //   `CONN_BUSY` ✓ (retryable ✓) → instead of a collapsed
+              //   `failed` ✗.
+              codeOfError(err) === 'CONN_BUSY' ? 'busy' : reasonOf(err),
+              err instanceof Error ? err.message : String(err),
+              codeOfError(err),
+            ),
           );
         }
         // **② The unified permission area is the gate** ✓ (contract §2.4 ✓ ·
@@ -758,7 +820,16 @@ function buildTools(deps: McpServerDeps): Map<string, McpToolImpl> {
             });
           } catch (err) {
             return withVersion(
-              failure(reasonOf(err), err instanceof Error ? err.message : String(err)),
+              failure(
+              // → **`busy` is in the closed table of the contract** ✓
+              //   (`spec/04` §4.1 ✓ — "the same thing is already running" ✓)
+              //   → the reason names the fact ✓ → the envelope gets
+              //   `CONN_BUSY` ✓ (retryable ✓) → instead of a collapsed
+              //   `failed` ✗.
+              codeOfError(err) === 'CONN_BUSY' ? 'busy' : reasonOf(err),
+              err instanceof Error ? err.message : String(err),
+              codeOfError(err),
+            ),
             );
           }
         }
@@ -768,7 +839,16 @@ function buildTools(deps: McpServerDeps): Map<string, McpToolImpl> {
         } catch (err) {
           // **A failure uses `ok:false + reason`** ✓ (contract §4 ✓ — it does not throw ✓)
           return withVersion(
-            failure(reasonOf(err), err instanceof Error ? err.message : String(err)),
+            failure(
+              // → **`busy` is in the closed table of the contract** ✓
+              //   (`spec/04` §4.1 ✓ — "the same thing is already running" ✓)
+              //   → the reason names the fact ✓ → the envelope gets
+              //   `CONN_BUSY` ✓ (retryable ✓) → instead of a collapsed
+              //   `failed` ✗.
+              codeOfError(err) === 'CONN_BUSY' ? 'busy' : reasonOf(err),
+              err instanceof Error ? err.message : String(err),
+              codeOfError(err),
+            ),
           );
         }
       },
