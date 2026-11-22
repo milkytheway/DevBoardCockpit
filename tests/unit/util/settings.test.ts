@@ -58,17 +58,24 @@ describe('the settings of the host · the resolution of the paths', () => {
     expect(settings.hostTools.adb).toBeNull();
   });
 
-  it('`resolveAdbPath` **prefers the absolute path of the configuration**', () => {
+  it('`resolveAdbPath` **prefers the absolute path of the configuration**', async () => {
     const dir = fakeHome();
     const adb = join(dir, 'adb.exe');
     writeFileSync(adb, '');
     const settings = loadSettings(join(dir, 'settings.json'));
     // **The path of the configuration exists → it is used**
     const withPath = { ...settings, hostTools: { adb } };
-    expect(resolveAdbPath(withPath)).toBe(adb);
+    // → The resolver **runs** the candidate ✓ → the probe is injected ✓ →
+    //   the test does not need a real adb ✓.
+    const resolution = await resolveAdbPath(withPath, {
+      probe: async () => ({ ok: true, output: 'Android Debug Bridge version 1.0.41' }),
+    });
+    expect(resolution.path).toBe(adb);
+    expect(resolution.source).toBe('configured');
+    expect(resolution.usable).toBe(true);
   });
 
-  it('`resolveAdbPath` **finds the `platform-tools_*` that carries the version** (the one fixed on 2026-11-16)', () => {
+  it('`resolveAdbPath` **finds the `platform-tools_*` that carries the version** (the one fixed on 2026-11-16)', async () => {
     const home = fakeHome();
     const adb = join(
       home,
@@ -82,26 +89,54 @@ describe('the settings of the host · the resolution of the paths', () => {
     });
     writeFileSync(adb, '');
     const previous = process.env['USERPROFILE'];
+    const previousLocal = process.env['LOCALAPPDATA'];
     process.env['USERPROFILE'] = home;
+    // → The SDK of the local app data is empty ✓ → the chain is the same on
+    //   every machine ✓.
+    process.env['LOCALAPPDATA'] = fakeHome();
     try {
       const settings = loadSettings(join(home, 'settings.json'));
-      expect(resolveAdbPath(settings)).toBe(adb);
+      const resolution = await resolveAdbPath(settings, {
+        // → **Only the versioned one runs** ✓ → the others are rejected ✓.
+        probe: async (path) =>
+          path === adb
+            ? { ok: true, output: 'Android Debug Bridge version 1.0.41' }
+            : { ok: false, output: `${path}: this program cannot be run` },
+      });
+      expect(resolution.path).toBe(adb);
+      expect(resolution.source).toBe('common');
+      expect(resolution.usable).toBe(true);
     } finally {
       if (previous === undefined) delete process.env['USERPROFILE'];
       else process.env['USERPROFILE'] = previous;
+      if (previousLocal === undefined) delete process.env['LOCALAPPDATA'];
+      else process.env['LOCALAPPDATA'] = previousLocal;
     }
   });
 
-  it('**nothing is found → it returns `adb`** (let the spawn report "not found" — that is an error a person can read)', () => {
+  it('**nothing is found → it returns `adb` and `usable` is false** (the caller can report `ADB_TOOL_MISSING` — the old code left "not found" to the spawn)', async () => {
     const home = fakeHome();
     const previous = process.env['USERPROFILE'];
+    const previousLocal = process.env['LOCALAPPDATA'];
     process.env['USERPROFILE'] = home;
+    process.env['LOCALAPPDATA'] = fakeHome();
     try {
       const settings = loadSettings(join(home, 'settings.json'));
-      expect(resolveAdbPath(settings)).toBe('adb');
+      const resolution = await resolveAdbPath(settings, {
+        probe: async () => ({ ok: false, output: 'not on the PATH' }),
+      });
+      expect(resolution.path).toBe('adb');
+      expect(resolution.source).toBe('path');
+      expect(resolution.usable).toBe(false);
+      // → **The chain keeps the trace** ✓ → every candidate and why it was
+      //   rejected ✓.
+      expect(resolution.chain.length).toBeGreaterThan(0);
+      expect(resolution.chain.every((entry) => entry.verdict !== 'accepted')).toBe(true);
     } finally {
       if (previous === undefined) delete process.env['USERPROFILE'];
       else process.env['USERPROFILE'] = previous;
+      if (previousLocal === undefined) delete process.env['LOCALAPPDATA'];
+      else process.env['LOCALAPPDATA'] = previousLocal;
     }
   });
 });
@@ -115,5 +150,15 @@ describe('the settings of the host · the entry that builds a connection may not
     // → a mutation that removes the call while the import stays would still be green → **the guard would be worthless**.
     expect(src).toContain('resolveAdbPath(');
     expect(src).toContain('loadSettings(');
+  });
+
+  it('`createConnection` **resolves the adb path only in the adb branch** (a serial or an ssh connection does not pay for the probe — the probe starts a process)', () => {
+    const src = readFileSync(join(process.cwd(), 'src', 'main', 'hal', 'registry.ts'), 'utf8');
+    const adbBranch = src.indexOf("case 'adb'");
+    const resolution = src.indexOf('resolveAdbPath(');
+    expect(adbBranch).toBeGreaterThan(-1);
+    // → **After the branch** ✓ → the serial branch returns before the
+    //   resolution ✗ → no probe ✗.
+    expect(resolution).toBeGreaterThan(adbBranch);
   });
 });

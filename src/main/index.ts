@@ -12,7 +12,7 @@ import {
 } from '../shared/ipc-contract';
 import type { LayoutState } from '../shared/layout';
 import type { HostWorkflowRun } from '../shared/ipc-contract';
-import { makeError, toAppErrorPayload } from '../shared/errors';
+import { AppError, makeError, toAppErrorPayload } from '../shared/errors';
 import { PRELOAD_FILE } from '../shared/build-layout';
 import { capabilitiesFor, createConnection } from './hal/registry';
 import { FileHostKeyStore } from './hal/host-keys';
@@ -38,11 +38,12 @@ import {
   userProfilesDir,
   userWorkflowsDir,
 } from './util/paths';
-import { loadSettings, resolveAdbPath } from './util/settings';
+import { loadSettings, resolveAdbPath, type AdbResolution } from './util/settings';
+import { adbResolutionDetail } from './util/adb-locate';
 import { TerminalManager } from './terminal/manager';
 import { TagRuntime, pickCandidates, startWithRetry } from './tags/runtime';
 import { listPacksIn, matchPack } from './tags/binding';
-import { applyValues, prepareProfile } from './board/prepare';
+import { applyValues, prepareProfile, placeholderOf } from './board/prepare';
 import { removeUserBoard } from './board/remove';
 import { hostPortProbe, listHostPorts } from './board/ports';
 import { readSshRecords } from './board/ssh-records';
@@ -154,7 +155,64 @@ function listProfiles(): ConnectionProfile[] {
 
 /** Host settings. Machine-specific adb paths are read here, not baked into the code (device fact list §2) */
 const settings = loadSettings(join(app.getAppPath(), 'profiles', 'settings.json'));
-const adbPath = resolveAdbPath(settings);
+
+/**
+ * **Where the bundled adb is** ✓.
+ *
+ * → In the packaged build it sits next to the asar ✓ (`extraResources`
+ *   copies `vendor/platform-tools/` into `resources/platform-tools/` ✓) →
+ *   in the development it is the `vendor/platform-tools/` of the
+ *   repository ✓.
+ * → **It has to be an absolute path** ✓ — the working directory of a
+ *   packaged application is wherever the person started it from ✓.
+ */
+const bundledAdbDir = app.isPackaged
+  ? join(process.resourcesPath, 'platform-tools')
+  : join(app.getAppPath(), 'vendor', 'platform-tools');
+
+/**
+ * The adb of this machine ✓ — resolved **lazily** ✓.
+ *
+ * → "Can it run" means **really running it** ✓ (`adb version` ✓) → that is a
+ *   child process ✓ → **the application must not wait for it at startup** ✓
+ *   (a machine whose adb hangs would sit there for seconds ✓) → the
+ *   resolution happens the first time something needs the adb ✓ and is
+ *   remembered afterwards ✓.
+ * → The chain of the candidates (which one was used ✓ · which ones were
+ *   rejected and why ✓) travels with the resolution ✓ → it goes into the
+ *   detail of every ADB failure ✓ → "the user configured an adb and the
+ *   application silently used the bundled one" is visible to the agent ✓.
+ */
+let adbResolutionOf: Promise<AdbResolution> | undefined;
+function adbResolution(): Promise<AdbResolution> {
+  adbResolutionOf ??= resolveAdbPath(settings, { bundledDir: bundledAdbDir });
+  return adbResolutionOf;
+}
+
+/**
+ * The adb to use for this profile ✓.
+ *
+ * → **Only an ADB connection needs one** ✓ — a serial or an SSH connection
+ *   must not pay for the probe ✓ (and must not fail because this machine
+ *   has no adb ✓).
+ * → **No candidate that can be run** → `ADB_TOOL_MISSING` ✓ (the resolver
+ *   reports the fact ✓ · the caller raises the code ✓).
+ */
+async function adbResolutionChecked(profile: ConnectionProfile): Promise<AdbResolution> {
+  const resolution = await adbResolution();
+  if (!resolution.usable) {
+    throw makeError(
+      'ADB_TOOL_MISSING',
+      `no adb executable of this machine can be run (${resolution.chain.length} candidates were tried)`,
+      {
+        detail: adbResolutionDetail(resolution),
+        scope: { profileId: profile.id },
+      },
+    );
+  }
+  return resolution;
+}
+
 /**
  * **The keys of the hosts this machine has already seen** ✓ (trust on first
  * use ✓).
@@ -193,10 +251,21 @@ async function createConnectionFor(
   profile: ConnectionProfile,
   log: SessionLog,
 ): Promise<Connection> {
+  // → **The adb of this machine is resolved here** ✓ (only when the profile
+  //   needs it ✓ — an ADB connection ✓ · a profile whose serial is still a
+  //   placeholder ✓ · the other transports do not use it ✓) → the resolution
+  //   is lazy ✓ (the start of the application does not wait for a probe ✓)
+  //   and it is remembered ✓ (the second connection does not probe again ✓).
+  // → **The whole resolution travels with the connection** ✓ (the chain of
+  //   the candidates ✓ → it goes into every failure of it ✓).
+  const adbResolution =
+    profile.transport === 'adb' || placeholderOf(profile) !== null
+      ? await adbResolutionChecked(profile)
+      : undefined;
   // → **The fake device ships with the application** ✓ (AGENTS.md §8 ✓) →
   //   the flag is `true` in every build ✓ → the routing below is **live**
   //   code ✓ (it used to be described as dead ✗ — the comment was wrong ✓).
-  if (!__COCKPIT_FAKE_BUILD__) return createConnection(profile, log, { adbPath });
+  if (!__COCKPIT_FAKE_BUILD__) return createConnection(profile, log, { adbResolution });
   const route = fakeRouteFor(profile.id, FAKE_MODE, fakeModule !== null);
   if (route === 'fake' && fakeModule !== null) {
     // ⚠️ Fake device: everything it produces is synthetic data (see `hal/fake/`)
@@ -215,7 +284,7 @@ async function createConnectionFor(
   // → and the repaired profile is written into the user directory ✓ → the
   //   next start reads the right values ✓ (no detection, no delay ✓).
   const prepared = await prepareProfile(profile, {
-    adbPath,
+    adbPath: adbResolution?.path,
     expectedModels: expectedModelsFor(profile.board_pack),
     userProfilesDir: userProfilesDir(),
     // → **The serial console is looked for** ✓ (the ports are asked which
@@ -233,7 +302,7 @@ async function createConnectionFor(
     probeAddress: tcpAddressProbe,
     log: (message) => console.log(message),
   });
-  return createConnection(prepared, log, { adbPath, hostKeys });
+  return createConnection(prepared, log, { adbResolution, hostKeys });
 }
 
 /**
@@ -759,14 +828,20 @@ const cards = createCardWiring({
       try {
         return narrowBootLog(await bootLogCapture.capture());
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        const reason = /busy|access|denied/i.test(message)
-          ? 'serial_busy'
-          : message.includes('serial_not_configured')
-            ? 'serial_not_configured'
-            : message.includes('board_not_connected')
-              ? 'board_not_connected'
-              : 'boot_log_failed';
+        // → **The code decides** ✓ (the text never does ✗ — the design
+        //   record §11 ✓) → the boot-log layer raises the codes ✓
+        //   (`device_absent` ✓ `SERIAL_PORT_NOT_FOUND` ✓ `CONN_BUSY` ✓) →
+        //   the card still gets its **own vocabulary** ✓ (the contract of
+        //   the card API does not change ✓).
+        const code = err instanceof AppError ? err.code : undefined;
+        const reason =
+          code === 'PORT_BUSY' || code === 'CONN_BUSY'
+            ? 'serial_busy'
+            : code === 'SERIAL_PORT_NOT_FOUND'
+              ? 'serial_not_configured'
+              : code === 'device_absent'
+                ? 'board_not_connected'
+                : 'boot_log_failed';
         return { ok: false, reason };
       }
     },
@@ -866,8 +941,8 @@ handle(IPC.workflowsCancel, (runId) => workflowService.cancel(String(runId)));
  * → It writes to the user's directories ✓ (the connection profile ✓ + the
  *   board pack ✓) → so it is host-only ✓.
  */
-handle(IPC.wizardRun, (input) =>
-  runWizardForHost(
+handle(IPC.wizardRun, async (input) => {
+  const result = await runWizardForHost(
     {
       port: String((input as { port?: unknown }).port ?? ''),
       baudrate: Number((input as { baudrate?: unknown }).baudrate ?? 115200),
@@ -880,9 +955,13 @@ handle(IPC.wizardRun, (input) =>
       userProfilesDir: userProfilesDir(),
       userBoardsDir: userBoardsDir(),
       userDataDir: userDataDir(),
+      // → The wizard opens its own connection ✓ → it has to find the same
+      //   adb ✓ (the one that ships with the application ✓).
+      bundledAdbDir,
     },
-  ),
-);
+  );
+  return result;
+});
 
 handle(IPC.permissionsList, () => {
   const operations = permissionOperations();
@@ -1043,6 +1122,11 @@ function guard(what: string, fn: () => void): void {
  *   what its board calls itself ✓).
  */
 handle(IPC.boardDetect, async () => {
+  // → **The adb of this machine** ✓ — the best candidate of the chain ✓
+  //   (the ADB layer reports `ADB_TOOL_MISSING` when it cannot be run ✓
+  //   → the serial ports of this machine are still listed ✓ → the wizard
+  //   can still work over the serial line ✓).
+  const adbPath = (await adbResolution()).path;
   const devices = await listAdbDevices({ adbPath });
   const ready = devices.filter((device) => device.state === 'device');
   const serial = ready.length === 1 ? (ready[0]?.serial ?? null) : null;

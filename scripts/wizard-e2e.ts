@@ -36,9 +36,11 @@ async function main(): Promise<void> {
   if (profile === undefined) throw new Error('there is no board-adb');
 
   const settings = loadSettings(join(REPO, 'profiles/settings.json'));
-  const adbPath = resolveAdbPath(settings);
+  // → **The resolver is asynchronous** ✓ (it runs `adb version` ✓) → the
+  //   path is read out of the resolution ✓.
+  const adbPath = (await resolveAdbPath(settings)).path;
   const log = new SessionLog({ label: 'wizard-e2e', transport: profile.transport, dataDir: join(tmpdir(), 'wiz-e2e') });
-  const connection = createConnection(profile, log, { adbPath });
+  const connection = await createConnection(profile, log, { adbPath });
   await connection.open();
 
   console.log('=== 1. the probe of the real board runs the generic pack ===');

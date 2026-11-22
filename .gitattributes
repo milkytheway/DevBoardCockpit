@@ -9,3 +9,12 @@
 *.png  binary
 *.ico  binary
 *.jpg  binary
+
+# The adb of the bundled platform-tools (vendor/platform-tools).
+#
+# → They are **binaries** ✓ → the `* text=auto eol=lf` above must not touch
+#   them ✓ (a line ending inside a PE file would corrupt it ✓ → the bundled
+#   adb would not start any more ✓ → and that only shows up on a machine
+#   that installs the build ✓).
+*.exe  binary
+*.dll  binary

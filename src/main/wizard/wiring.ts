@@ -1,7 +1,9 @@
 import { join } from 'node:path';
 import type { ConnectionProfile } from '../profiles/schema';
 import { createConnection } from '../hal/registry';
+import type { Connection } from '../hal/connection';
 import { loadSettings, resolveAdbPath } from '../util/settings';
+import type { ErrorCode } from '../../shared/errors';
 import { SessionLog } from '../logging/session-log';
 import { runWizard, type WizardDeps, type WizardResult } from './run';
 
@@ -36,11 +38,24 @@ export interface WizardWiringOptions {
   userBoardsDir: string;
   /** The user data directory (the session logs are here ✓) */
   userDataDir: string;
-  /** Build the connection ✓ (the real one by default ✓) */
+  /**
+   * The directory of the **bundled** platform-tools ✓
+   *
+   * → In the product it is `resources/platform-tools` ✓ → the packaged
+   *   application injects it ✓ (the working directory of a packaged
+   *   application is wherever the user started it from ✗).
+   */
+  bundledAdbDir?: string;
+  /**
+   * Build the connection ✓ (the real one by default ✓)
+   *
+   * → It **may return a promise** ✓ → the resolution of the adb **starts a
+   *   process** ✓ → it cannot be synchronous ✓.
+   */
   createConnection?: (
     profile: ConnectionProfile,
     log: SessionLog,
-  ) => ReturnType<typeof createConnection> | Promise<ReturnType<typeof createConnection>>;
+  ) => Connection | Promise<Connection>;
   /** Build the session log ✓ */
   createLog?: (label: string, transport: string) => SessionLog;
 }
@@ -48,11 +63,22 @@ export interface WizardWiringOptions {
 /** The dependencies of one wizard run ✓ */
 export function wizardDeps(opts: WizardWiringOptions): WizardDeps {
   const settings = loadSettings(join(opts.appRoot, 'profiles', 'settings.json'));
-  const adbPath = resolveAdbPath(settings);
   return {
     createConnection:
       opts.createConnection ??
-      ((profile, log) => createConnection(profile, log, { adbPath })),
+      (async (profile, log) => {
+        // → **The adb path is resolved lazily** ✓ → **only for an adb
+        //   connection** ✓ → a **serial** wizard does not pay for the probe
+        //   ✗ (the probe starts a process ✗ → it would delay the wizard for
+        //   nothing ✗).
+        if (profile.transport !== 'adb') {
+          return createConnection(profile, log);
+        }
+        const resolution = await resolveAdbPath(settings, {
+          ...(opts.bundledAdbDir === undefined ? {} : { bundledDir: opts.bundledAdbDir }),
+        });
+        return createConnection(profile, log, { adbPath: resolution.path });
+      }),
     createLog:
       opts.createLog ??
       ((label, transport) =>
@@ -85,6 +111,8 @@ export async function runWizardForHost(
   redCount: number;
   installedDir?: string;
   boardId?: string;
+  /** The code of the failure ✓ (the precise one ✓ — the kind is coarse ✓) */
+  code?: ErrorCode;
 }> {
   let result: WizardResult;
   try {
@@ -121,6 +149,9 @@ export async function runWizardForHost(
     hints: result.hint !== undefined ? [result.hint] : [],
     greenCount,
     redCount,
+    // → **The code of the failure** ✓ (the precise one ✓) → the log and the
+    //   pop-up get it ✓.
+    ...(result.code === undefined ? {} : { code: result.code }),
     ...(result.installedDir !== undefined ? { installedDir: result.installedDir } : {}),
     ...(result.installedDir !== undefined
       ? { boardId: result.installedDir.split(/[\\/]/).pop() }

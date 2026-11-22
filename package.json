@@ -116,6 +116,12 @@
       "cards/**/*",
       "profiles/**/*"
     ],
+    "extraResources": [
+      {
+        "from": "vendor/platform-tools",
+        "to": "platform-tools"
+      }
+    ],
     "asar": true,
     "win": {
       "target": [

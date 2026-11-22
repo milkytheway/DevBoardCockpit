@@ -12,6 +12,7 @@ A Windows desktop workbench for embedded Linux boards. It connects a board over 
 - **Composable workbench**: live data, device controls and task entry points are organised as cards with grouping, pinning, drag-and-drop layout, resizing and hot reload.
 - **End-to-end development tasks**: terminal access, file transfer, compilation, upload, execution, board health checks, network tests and storage benchmarks.
 - **Multiple transports**: ADB, serial and SSH, with automatic selection of a working link for the current board.
+- **ADB ships with the application**: the installer carries its own adb, so no external Platform-Tools is required; a configured adb that cannot be run falls back to the bundled one.
 - **Board onboarding**: automatic serial-port and model detection generates a user board pack and connection profile. User-added boards can be removed from the board menu.
 - **Complete boot logs**: persistent kernel and user-space boot records are read over serial, stored on the host and displayed locally, avoiding the limited ADB kernel ring buffer.
 - **Permissions and verified state**: device actions and workflows are authorised separately, destructive actions are disabled by default, and control actions read the resulting board state instead of reporting an optimistic value.
@@ -29,6 +30,8 @@ A Windows desktop workbench for embedded Linux boards. It connects a board over 
 ## Installation
 
 Windows x64 installers are available on the [Releases](https://github.com/milkytheway/DevBoardCockpit/releases) page. The installer is not code-signed, so Windows SmartScreen may request confirmation. Each release also provides `SHA256SUMS.txt` for integrity verification.
+
+The installer carries its own adb (platform-tools), so ADB works right after the installation — no external Platform-Tools required.
 
 Connection settings are stored in `%LOCALAPPDATA%\DevBoardCockpit\` and are not removed automatically during upgrade or uninstallation.
 

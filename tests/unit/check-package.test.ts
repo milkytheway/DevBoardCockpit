@@ -25,7 +25,7 @@
  *   changed by `cp`** — unreliable).
  */
 import { describe, it, expect } from 'vitest';
-import { compareCards, compareBundle } from '../../scripts/check-package';
+import { compareCards, compareBundle, compareBundledAdb, BUNDLED_ADB_FILES } from '../../scripts/check-package';
 
 describe('the self-check of the package · the built-in cards', () => {
   it('**the two sides are identical → it passes**', () => {
@@ -83,5 +83,45 @@ describe('the self-check of the package · **is the code inside the package the 
   it('**neither of them is there → it fails** (**"both are missing, never mind" is not allowed**)', () => {
     const r = compareBundle(undefined, undefined);
     expect(r.ok).toBe(false);
+  });
+});
+
+/**
+ * The criterion of the self-check of the package that asks "**is the adb
+ * there**" (added on 2026-11-23).
+ *
+ * Which bug it prevents:
+ *
+ * → The adb **ships with the product** ✓ (the binaries live in the
+ *   repository ✓ and `extraResources` copies them next to the asar ✓).
+ * → A product that carries `adb.exe` **without its two DLLs** has an adb
+ *   that **does not start** ✓ → and that only shows up on the machine that
+ *   installs the build ✓ → during the development everything is green ✓.
+ */
+describe('the self-check of the package · the bundled adb', () => {
+  it('**all the files are there → it passes**', () => {
+    const r = compareBundledAdb(BUNDLED_ADB_FILES, [...BUNDLED_ADB_FILES]);
+    expect(r.ok).toBe(true);
+    expect(r.missing).toEqual([]);
+  });
+
+  it('**the exe without the DLLs → it fails** (that adb does not start)', () => {
+    const r = compareBundledAdb(BUNDLED_ADB_FILES, ['adb.exe']);
+    expect(r.ok).toBe(false);
+    expect(r.missing).toContain('AdbWinApi.dll');
+    expect(r.missing).toContain('AdbWinUsbApi.dll');
+  });
+
+  it('**nothing at all → it fails**', () => {
+    expect(compareBundledAdb(BUNDLED_ADB_FILES, []).ok).toBe(false);
+  });
+
+  it('**the criterion is "all of them", not "at least one"**', () => {
+    expect(compareBundledAdb(BUNDLED_ADB_FILES, ['adb.exe']).ok).toBe(false);
+    expect(compareBundledAdb(['adb.exe'], ['adb.exe']).ok).toBe(true);
+  });
+
+  it('**the notice of the licence travels with the binaries**', () => {
+    expect(BUNDLED_ADB_FILES).toContain('NOTICE.txt');
   });
 });

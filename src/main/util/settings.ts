@@ -1,5 +1,7 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { resolveAdbPath as resolveAdbLocation } from './adb-locate';
+import type { AdbProbe, AdbResolution } from './adb-locate';
 
 /**
  * Host settings.
@@ -87,37 +89,42 @@ export function loadSettings(settingsPath: string): Settings {
 /**
  * Locates the adb executable.
  *
- * The order is: the absolute path from `settings.json`, then PATH, then the
- * usual install locations. If none of them matches, return 'adb' and let
- * spawn report "not found" — that is an error a human can read.
+ * ── It is **asynchronous** now ──
+ *
+ * → **"Can it run" = really run it** ✓ → the resolver starts `adb version` ✓
+ *   → a synchronous child process would block the start of the main process
+ *   ✗ (the design record §2.1 item 3 ✓).
+ *
+ * ── There is **one implementation** ──
+ *
+ * → The rules of the chain live in `./adb-locate` ✓ → this function only
+ *   hands the settings over ✓ → a second copy of the order of the chain
+ *   would be a second truth ✗ (this project has fallen into that pit
+ *   several times ✓).
+ *
+ * → The result is the **resolution**, not a bare path ✓ → it carries the
+ *   chain ✓ → "the user configured an adb and the application quietly used
+ *   the bundled one" stays visible to the agent ✓.
+ *
+ * @param settings the host settings — `hostTools.adb` is the configured path
+ * @param opts `bundledDir` = the directory of the bundled platform-tools ·
+ *   `probe` = the probe (the default one runs `adb version` ✓)
  */
-export function resolveAdbPath(settings: Settings): string {
-  const configured = settings.hostTools.adb;
-  if (configured && existsSync(configured)) return configured;
-
-  // The usual install locations (on this machine adb lives under Downloads)
-  const common = [
-    join(process.env['USERPROFILE'] ?? '', 'Downloads', 'platform-tools', 'adb.exe'),
-    join(process.env['USERPROFILE'] ?? '', 'AppData', 'Local', 'Android', 'Sdk',
-      'platform-tools', 'adb.exe'),
-  ];
-  for (const p of common) {
-    if (p && existsSync(p)) return p;
-  }
-  // Versioned directory names such as `platform-tools_r33.0.3-windows` —
-  // measured: the adb on this machine is in there, while the unversioned
-  // path does not exist. Downloads is scanned once with `readdirSync` (no
-  // glob: globbing would mean adding a dependency).
-  try {
-    const downloads = join(process.env['USERPROFILE'] ?? '', 'Downloads');
-    const candidates = readdirSync(downloads)
-      .filter((name) => name.startsWith('platform-tools'))
-      .map((name) => join(downloads, name, 'platform-tools', 'adb.exe'));
-    for (const p of candidates) {
-      if (existsSync(p)) return p;
-    }
-  } catch {
-    // If the directory cannot be read, move on — this is the last resort
-  }
-  return 'adb';
+export async function resolveAdbPath(
+  settings: Settings,
+  opts: { bundledDir?: string; probe?: AdbProbe } = {},
+): Promise<AdbResolution> {
+  return resolveAdbLocation(settings, opts);
 }
+
+/**
+ * The types of the resolution — re-exported here so that the callers of the
+ * settings do not have to know a second module.
+ */
+export type {
+  AdbChainEntry,
+  AdbProbe,
+  AdbProbeResult,
+  AdbResolution,
+  AdbSource,
+} from './adb-locate';

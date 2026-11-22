@@ -118,13 +118,15 @@ async function main(): Promise<number> {
 
   // ── 3. Connect ──
   const settings = loadSettings(join(REPO, 'profiles/settings.json'));
-  const adbPath = resolveAdbPath(settings);
+  // → **The resolver is asynchronous** ✓ (it runs `adb version` ✓) → the
+  //   path is read out of the resolution ✓.
+  const adbPath = (await resolveAdbPath(settings)).path;
   const log = new SessionLog({
     label: `probe-${profile.id}`,
     transport: profile.transport,
     dataDir: logDir(),
   });
-  const connection = createConnection(profile, log, { adbPath });
+  const connection = await createConnection(profile, log, { adbPath });
 
   try {
     await connection.open();

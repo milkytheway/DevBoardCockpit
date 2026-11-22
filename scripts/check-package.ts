@@ -104,6 +104,42 @@ export function compareBundle(
   return { ok: true, detail: `identical (${inAsar.length} bytes)` };
 }
 
+/**
+ * The files of the bundled platform-tools that the product has to carry.
+ *
+ * → **The adb ships with the application** ✓ (the user decided it on
+ *   2026-11-23 ✓ — the build must not download anything ✓ → the binaries
+ *   live in the repository ✓ under `vendor/platform-tools/` ✓ and
+ *   `extraResources` copies them into the product ✓).
+ * → `adb.exe` alone is not enough ✓ — it loads the two DLLs next to it ✓ →
+ *   a product that carries the exe without them has an adb that **does not
+ *   start** ✓ → and that only shows up on the machine that installs it ✓.
+ * → The notice of the licence has to travel with them ✓.
+ */
+export const BUNDLED_ADB_FILES: readonly string[] = [
+  'adb.exe',
+  'AdbWinApi.dll',
+  'AdbWinUsbApi.dll',
+  'NOTICE.txt',
+  'source.properties',
+];
+
+/**
+ * Are all the files of the bundled adb there? (a **pure function** — easy to
+ * test).
+ *
+ * → The criterion is "**all of them**" ✓ — "at least one" would let a
+ *   product that carries the exe without the DLLs pass ✓ → and the adb of
+ *   such a product does not start ✓.
+ */
+export function compareBundledAdb(
+  required: readonly string[],
+  present: readonly string[],
+): { ok: boolean; missing: string[] } {
+  const missing = required.filter((name) => !present.includes(name));
+  return { ok: missing.length === 0, missing };
+}
+
 /** The header of the asar: the file list (path → {size, offset, ...}) */
 interface AsarHeader {
   files: Record<string, { size: number; offset: string; files?: Record<string, unknown> }>;
@@ -344,6 +380,26 @@ function main(): void {
       : 'the fake device is not in the package — that is a different application than the one that was reviewed',
   });
 
+  // ── **Is the adb there?** (the user decided it on 2026-11-23 ✓) ────
+  //
+  // → The adb **ships with the product** ✓ (the binaries live in the
+  //   repository under `vendor/platform-tools/` ✓ and `extraResources`
+  //   copies them next to the asar ✓).
+  // → The criterion is "**all the files are there**" ✓ — the exe without
+  //   its two DLLs is an adb that **does not start** ✓, and that only shows
+  //   up on the machine that installs the build ✓.
+  const bundledDir = join(unpackedDir, 'resources', 'platform-tools');
+  const bundledPresent = existsSync(bundledDir) ? readdirSync(bundledDir) : [];
+  const bundledCmp = compareBundledAdb(BUNDLED_ADB_FILES, bundledPresent);
+  checks.push({
+    what: 'the product carries the bundled adb (resources/platform-tools)',
+    ok: bundledCmp.ok,
+    detail: bundledCmp.ok
+      ? `all ${bundledPresent.length} files are there: ${BUNDLED_ADB_FILES.join(', ')}`
+      : `**${bundledCmp.missing.length} are missing** (${bundledCmp.missing.join(', ')}) ` +
+        '→ `extraResources` does not carry `vendor/platform-tools` → **a clean install cannot start the ADB**',
+  });
+
   // ── Were the native modules **unpacked** (unpacked = the runtime does not
   //    find the .node files) ────────────────────────────────────────
   const unpackedNative = join(unpackedDir, 'resources', 'app.asar.unpacked', 'node_modules');
@@ -381,11 +437,12 @@ function main(): void {
     console.error('  ② the fake device got into the production build (synthetic data may not enter the production package)');
     console.error('  ③ **the package is older than the source** — the code was fixed but not rebuilt → **run `npm run dist` once more**');
     console.error('     (**the real machine of 2026-11-19 hit this**: only after the install did it turn out that the package was running the code from before the fix ⚠️)');
+    console.error('  ④ `vendor/platform-tools` is missing or incomplete → **the installed product cannot start the ADB** ⚠️');
     process.exit(1);
   }
 
   console.log(
-    `✓ the self-check of the packaged artefact passed (${cardManifests.length} built-in cards · the native modules are unpacked · the fake device ships · the code in the package is the newest one)`,
+    `✓ the self-check of the packaged artefact passed (${cardManifests.length} built-in cards · the native modules are unpacked · the fake device ships · the bundled adb ships · the code in the package is the newest one)`,
   );
 }
 
