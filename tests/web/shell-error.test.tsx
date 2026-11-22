@@ -9,6 +9,10 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
  * that: the error bar says what went wrong, and a transfer failure is not
  * silent.
  *
+ * → **The error bar is gone** ✓ (the design record §7 ✓): there is **one**
+ *   exit now ✓ — the error dialog ✓ (`tests/web/error-dialog.test.tsx` ✓) —
+ *   and the bar's own tests moved with it ✓.
+ *
  * **And the shape has to be the real one.** The host throws plain objects
  * (`makeError`), not `Error`s — after crossing IPC a real `Error` would
  * arrive as `[object Object]` while the test's hand-made `Error` would
@@ -34,11 +38,9 @@ vi.mock('@xterm/addon-fit', () => ({
   },
 }));
 
-import { ErrorBar } from '../../src/renderer/shell/ErrorBar';
 import { FilesPage } from '../../src/renderer/shell/pages/FilesPage';
 import { LocaleContext } from '../../src/renderer/shell/i18n';
 import { uploadFile, type FileTransferHost } from '../../src/renderer/shell/files';
-import { makeError } from '../../src/shared/errors';
 
 /** The capabilities of a connection that can carry files. */
 const CAPS = { exec: true, pty: false, files: true, exitCode: true };
@@ -53,26 +55,6 @@ function installHost(overrides: Record<string, unknown> = {}): void {
     ...overrides,
   };
 }
-
-describe('The error bar', () => {
-  it('shows why it failed (with the real shape)', () => {
-    const failure = makeError('PORT_BUSY', 'the serial port COM3 is busy');
-    render(<ErrorBar message={failure.message} onDismiss={() => undefined} />);
-    expect(screen.getByRole('alert').textContent).toContain('COM3');
-  });
-
-  it('takes no space when there is no error', () => {
-    const { container } = render(<ErrorBar message={null} onDismiss={() => undefined} />);
-    expect(container.firstChild).toBeNull();
-  });
-
-  it('the dismiss button closes it', () => {
-    let dismissed = 0;
-    render(<ErrorBar message="broken" onDismiss={() => { dismissed += 1; }} />);
-    fireEvent.click(screen.getByText('知道了'));
-    expect(dismissed).toBe(1);
-  });
-});
 
 describe('The files page', () => {
   it('an upload uses the absolute path of the host, not the file name', async () => {

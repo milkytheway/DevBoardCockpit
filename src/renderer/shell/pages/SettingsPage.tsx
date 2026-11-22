@@ -1,15 +1,20 @@
 import { useState } from 'react';
 import type { PermissionActor, PermissionRow } from '../../../shared/ipc-contract';
 import type { ViewDensity } from '../../../shared/layout';
+import type { ErrorCode } from '../../../shared/errors';
 import { BoardSetup } from '../BoardSetup';
 import {
   ActivityIcon,
+  AlertIcon,
   BoardIcon,
   GaugeIcon,
   ListIcon,
   PaletteIcon,
   RefreshIcon,
 } from '../Icons';
+import { errorText } from '../error-text';
+import { readSuppressed, unsuppressCode } from '../error-suppression';
+import type { ReportError } from '../data';
 import {
   LOCALES,
   LOCALE_NAMES,
@@ -21,7 +26,7 @@ import {
 } from '../i18n';
 import type { ThemeMode } from '../theme';
 
-type SettingsSection = 'general' | 'board' | 'permissions' | 'shortcuts' | 'about';
+type SettingsSection = 'general' | 'board' | 'permissions' | 'errors' | 'shortcuts' | 'about';
 
 const strings = {
   title: { 'zh-Hans': '设置', en: 'Settings' },
@@ -33,6 +38,14 @@ const strings = {
   general: { 'zh-Hans': '通用', en: 'General' },
   board: { 'zh-Hans': '开发板', en: 'Board' },
   permissions: { 'zh-Hans': '权限', en: 'Permissions' },
+  errors: { 'zh-Hans': '错误提示', en: 'Error alerts' },
+  mutedHeading: { 'zh-Hans': '不再提示的错误', en: 'Muted errors' },
+  mutedNote: {
+    'zh-Hans': '这些错误不再弹窗，但仍记在运行日志里。',
+    en: 'These errors no longer pop up, but they are still recorded in the activity log.',
+  },
+  noMuted: { 'zh-Hans': '没有不再提示的错误。', en: 'No error is muted.' },
+  restore: { 'zh-Hans': '恢复提示', en: 'Restore' },
   shortcuts: { 'zh-Hans': '快捷键', en: 'Shortcuts' },
   about: { 'zh-Hans': '关于', en: 'About' },
   appearance: { 'zh-Hans': '外观', en: 'Appearance' },
@@ -93,6 +106,7 @@ const CATEGORIES: readonly {
   { id: 'general', label: strings.general, group: strings.preferences, icon: PaletteIcon },
   { id: 'board', label: strings.board, group: strings.device, icon: BoardIcon },
   { id: 'permissions', label: strings.permissions, group: strings.security, icon: ActivityIcon },
+  { id: 'errors', label: strings.errors, group: strings.advanced, icon: AlertIcon },
   { id: 'shortcuts', label: strings.shortcuts, group: strings.advanced, icon: ListIcon },
   { id: 'about', label: strings.about, group: strings.advanced, icon: GaugeIcon },
 ];
@@ -163,7 +177,7 @@ export function SettingsPage({
   locale: Locale;
   onLocale: (locale: Locale) => void;
   onBoardApplied?: () => void;
-  reportError?: (message: string) => void;
+  reportError?: ReportError;
 }): JSX.Element {
   const t = useT();
   const [section, setSection] = useState<SettingsSection>('general');
@@ -233,6 +247,8 @@ export function SettingsPage({
           {section === 'permissions' ? (
             <PermissionsSettings permissions={permissions} onPermission={onPermission} />
           ) : null}
+
+          {section === 'errors' ? <MutedErrorsSettings /> : null}
 
           {section === 'shortcuts' ? (
             <div className="settings-section">
@@ -472,6 +488,63 @@ function PermissionsSettings({
             ))}
           </div>
         </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The error codes the user asked not to see again ✓.
+ *
+ * ── Why this list has to be here ──
+ *
+ * → The mute is **one way** on its own ✓ → a switch without a way back
+ *   would hide the errors **for good** ✗ (the design record §7.3 ✓: "there
+ *   must be a way to restore them ✓") → so every entry carries a restore
+ *   button ✓.
+ * → The list is read from the **storage** ✓ (the shell owns it ✓) and the
+ *   row that is restored goes away at once ✓ — the person has to see that
+ *   the switch went back ✓ (a row that stays after the click reads as a
+ *   broken button ✗).
+ * → Each entry shows the **wording of its code** ✓ (`errorText` ✓) — a bare
+ *   code tells the person nothing ✗ and they cannot tell which failure they
+ *   are about to bring back ✓.
+ */
+function MutedErrorsSettings(): JSX.Element {
+  const t = useT();
+  const [codes, setCodes] = useState<ErrorCode[]>(() => readSuppressed());
+
+  const restore = (code: ErrorCode): void => {
+    unsuppressCode(code);
+    setCodes(readSuppressed());
+  };
+
+  return (
+    <div className="settings-section">
+      <div className="settings-section__head">
+        <h3>{t(strings.mutedHeading)}</h3>
+      </div>
+      <p className="settings-note">{t(strings.mutedNote)}</p>
+      {codes.length === 0 ? (
+        <p className="settings-inline-value">{t(strings.noMuted)}</p>
+      ) : (
+        <ul className="muted-list">
+          {codes.map((code) => (
+            <li key={code} className="muted-row">
+              <div className="muted-row__text">
+                <code className="mono">{code}</code>
+                <span>{t(errorText(code))}</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => restore(code)}
+              >
+                {t(strings.restore)}
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

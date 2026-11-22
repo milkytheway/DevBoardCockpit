@@ -70,7 +70,7 @@ docs/tutorial/                 Methodology: how to build a board pack, how to
 | **Conformance is the verdict** | The implementation must pass the golden samples that come from the same source as the contract. The samples live in `fixtures/`; the same sample must give the same result on both sides. |
 | **Facts carry a status** | Measured / reported by the user / not yet verified. Do not present the second as the first. |
 | **Absolute paths** | Windows host paths as `C:\...`; board-side paths as POSIX absolute paths. |
-| **No large binaries in the repository** | SDKs, firmware and manuals are referenced by path, never committed. |
+| **No large binaries in the repository** | SDKs, firmware and manuals are referenced by path, never committed. **The adb of the platform-tools is the exception** (the user decided it on 2026-11-23 ✓): it ships with the application ✓ → its binaries live in `vendor/platform-tools/` ✓ → **the build downloads nothing** ✓ (a network problem must never block the build ✓). |
 | **Write the test before the fix** | Every pure function has a unit test. Real-device samples become golden vectors. |
 | **Prove the test still guards** | After fixing a defect, revert the fix and confirm the corresponding test turns red, then restore it and confirm it turns green. "The test passed" does not mean "the test catches the bug". `npm run mutation:check` measures that. |
 | **Model the substitute by behaviour** | A fake implementation must simulate the real behaviour — echo every line, run the command, call back asynchronously. Returning the answer the contract expects hides protocol-shape defects. |

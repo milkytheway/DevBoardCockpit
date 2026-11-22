@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { makeError } from '../../shared/errors';
+import { makeError, toAppErrorPayload, type ErrorReporter } from '../../shared/errors';
 import type { SessionLog } from '../logging/session-log';
 import type { ConnectionProfile } from '../profiles/schema';
 import type { Connection } from '../hal/connection';
@@ -63,6 +63,20 @@ export interface TerminalManagerOptions {
   onConnectionOpen?: (sessionId: string, connection: Connection) => void;
   /** The notification after a connection is closed. Otherwise the connections Map keeps the closed connections */
   onConnectionClose?: (sessionId: string) => void;
+  /**
+   * **The failures that do not come back as an IPC failure** ✓.
+   *
+   * → A terminal that loses its link in the middle is **not** an invoke that
+   *   fails ✓ — nothing is waiting for an answer ✓ → nobody would see the
+   *   drop ✗ (the log is read by nobody ✗ → "the board went offline and the
+   *   workbench does not say a word" ✗).
+   * → So the failure is handed to the **one place where failures are shown**
+   *   ✓ (the main process wires it once ✓ — this layer does not know that
+   *   the renderer exists ✓).
+   * → **It may not break this layer** ✓ — a hook that throws is swallowed ✓
+   *   (a broken notification may not take the terminal down with it ✗).
+   */
+  onError?: ErrorReporter;
 }
 
 interface LiveSession {
@@ -220,7 +234,16 @@ export class TerminalManager {
       const reason = connection.lastError;
       if (reason !== undefined) {
         log.write(`the link died: ${reason.message}`);
+        // → **And it goes to the one place where failures are shown** ✓ —
+        //   the drop is **not** an invoke that fails ✗ → nobody is waiting for
+        //   an answer ✗ → without this the failure only exists in a log file
+        //   that nobody opens ✗.
+        this.reportLinkDropped(id, profile.id, reason);
       }
+      // → **A session that ends without a `lastError` is not a failure** ✓
+      //   (the user typed `exit` ✓ · the remote side ended it ✓) → **no hook
+      //   call** ✓ (otherwise every normal end of a session would pop up an
+      //   error ✗ — and the pop-up would learn to be ignored ✗).
       this.closeSession(id, exitCode, true);
     });
 
@@ -237,6 +260,48 @@ export class TerminalManager {
       for (const cb of this.dataCbs) cb(id, editor.initialPrompt());
     }
     return { sessionId: id };
+  }
+
+  /**
+   * Hands a dropped link to the one place where failures are shown.
+   *
+   * ── Why `CONN_CLOSED` ──
+   *
+   * → The link **died in the middle** ✓ — that is the fact ✓ → the code is
+   *   **already in the table** ✓ (`CONN_CLOSED` ✓) → **no new code is made
+   *   up** ✓ (an invented code is a second dialect ✗).
+   * → It is **retryable** ✓ (the table decides that ✓ — the link may come
+   *   back ✓).
+   *
+   * ── What goes into the detail ──
+   *
+   * → `raw` is the **verbatim message of the tool** ✓ — the binding layer and
+   *   ssh2 each know why the link died ✓ → it is **transcribed, not
+   *   paraphrased** ✓ (the software does not infer a cause ✗).
+   * → `target` is the profile the session was on ✓ → the merge key of the
+   *   pop-up needs to know the object ✓.
+   *
+   * ── The scope ──
+   *
+   * → The session id **and** the profile id ✓ — the session knows which
+   *   conversation it was ✓ · the profile names the board ✓.
+   */
+  private reportLinkDropped(sessionId: string, profileId: string, reason: Error): void {
+    const hook = this.opts.onError;
+    if (hook === undefined) return;
+    const payload = toAppErrorPayload(
+      makeError('CONN_CLOSED', `the link to ${profileId} dropped`, {
+        detail: { source: 'connection', raw: reason.message, target: profileId },
+        scope: { sessionId, profileId },
+      }),
+    );
+    try {
+      hook(payload);
+    } catch {
+      // → **The hook may not break this layer** ✓ — a notification that
+      //   throws may not take the terminal down with it ✗ (the drop itself is
+      //   already reported in the log ✓ → the workbench keeps running ✓).
+    }
   }
 
   write(sessionId: string, data: string): void {

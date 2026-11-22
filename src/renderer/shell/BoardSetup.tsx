@@ -1,5 +1,10 @@
 import { useState } from 'react';
 import type { BoardDetection, BoardValues } from '../../shared/board-setup';
+import type { WizardRunResult } from '../../shared/ipc-contract';
+import { makeError, toAppErrorPayload, type AppErrorPayload, type ErrorCode } from '../../shared/errors';
+import { codeForReason, reasonDetail } from '../../shared/error-reasons';
+import { envelopeOf } from './error-envelope';
+import type { ReportError } from './data';
 import { useT, type Localised } from './i18n';
 
 /**
@@ -53,14 +58,42 @@ const strings = {
   failed: { 'zh-Hans': '失败：{detail}', en: 'Failed: {detail}' },
 } satisfies Record<string, Localised>;
 
+/**
+ * The kinds of the wizard that are failures ✓ (`ok` is not one ✓).
+ */
+export type WizardFailureKind = Exclude<WizardRunResult['kind'], 'ok'>;
+
+/**
+ * The envelope of a wizard failure ✓.
+ *
+ * → The wizard does not speak the reason vocabulary of the other layers ✓ (it
+ *   has its own kinds ✓) → they go through the **one table** ✓
+ *   (`codeForReason` ✓) → so the wizard's failure comes out of the one exit
+ *   with a code an agent can branch on ✓ (the design record §5 ✓).
+ * → The **message of the wizard** travels with it ✓ — the wizard knows what
+ *   it saw ✓ ("the board said nothing" and "cannot connect" are two
+ *   different things ✓ and must not be merged into one sentence ✓).
+ * → The **kind** stays in the detail ✓ — the code alone does not say what
+ *   the wizard actually ran into ✓.
+ */
+export function wizardFailureEnvelope(
+  kind: WizardFailureKind,
+  message: string,
+  /** The code of the host ✓ (the precise one ✓ — the kind is the fallback ✓) */
+  code?: ErrorCode,
+): AppErrorPayload {
+  const resolved = code ?? codeForReason(kind);
+  return toAppErrorPayload(makeError(resolved, message, { detail: reasonDetail(kind) }));
+}
+
 export function BoardSetup({
   onApplied,
   reportError,
 }: {
   /** The connections changed → the shell refreshes them */
   onApplied?: () => void;
-  /** The error channel of the shell */
-  reportError?: (message: string) => void;
+  /** The error channel of the shell — the one exit ✓ */
+  reportError?: ReportError;
 }): JSX.Element {
   const t = useT();
   const [detection, setDetection] = useState<BoardDetection | null>(null);
@@ -90,7 +123,7 @@ export function BoardSetup({
     } catch (cause: unknown) {
       const detail = cause instanceof Error ? cause.message : String(cause);
       setMessage(t(strings.failed, { detail }));
-      reportError?.(detail);
+      reportError?.(envelopeOf(cause));
     } finally {
       setBusy(false);
     }
@@ -119,7 +152,7 @@ export function BoardSetup({
     } catch (cause: unknown) {
       const detail = cause instanceof Error ? cause.message : String(cause);
       setMessage(t(strings.failed, { detail }));
-      reportError?.(detail);
+      reportError?.(envelopeOf(cause));
     } finally {
       setBusy(false);
     }

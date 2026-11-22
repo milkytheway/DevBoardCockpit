@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import type { AppErrorPayload } from '../../../shared/errors';
+import { envelopeOf } from '../error-envelope';
 import type { WizardRunResult } from '../../../shared/ipc-contract';
 import type { BoardDetection } from '../../../shared/board-setup';
 import { useT, type Localised } from '../i18n';
@@ -35,6 +37,11 @@ export interface WizardPageProps {
   onInstalled?: () => void;
   /** Closes the independent setup surface. */
   onClose?: () => void;
+  /**
+   * **The one exit** ✓ — the failure of the detection goes there ✓ (the
+   * panel says *where* it happened ✓ · the exit says *what* it was ✓).
+   */
+  onError?: (envelope: AppErrorPayload) => void;
 }
 
 const BAUD_RATES = [1500000, 115200, 921600, 460800, 230400, 57600, 9600] as const;
@@ -138,6 +145,7 @@ const strings = {
   serial: { 'zh-Hans': '串口', en: 'Serial port' },
   serialDetecting: { 'zh-Hans': '正在查找串口…', en: 'Finding serial ports…' },
   serialNone: { 'zh-Hans': '未检测到串口', en: 'No serial port found' },
+  detectFailed: { 'zh-Hans': '检测失败：{reason}', en: 'The detection failed: {reason}' },
   serialAnswers: { 'zh-Hans': '已响应', en: 'Responds' },
   refreshPorts: { 'zh-Hans': '刷新串口', en: 'Refresh serial ports' },
   baudRate: { 'zh-Hans': '波特率', en: 'Baud rate' },
@@ -285,6 +293,7 @@ export function WizardPage({
   detect,
   onInstalled,
   onClose,
+  onError,
 }: WizardPageProps): JSX.Element {
   const t = useT();
   const [transport, setTransport] = useState<Transport>('serial');
@@ -292,7 +301,8 @@ export function WizardPage({
   const [ports, setPorts] = useState<BoardDetection['ports']>([]);
   const [detectedModel, setDetectedModel] = useState<string | null>(null);
   const [detectBusy, setDetectBusy] = useState(false);
-  const [detectError, setDetectError] = useState(false);
+  /** The reason of a failed detection ✓ (`null` = it worked ✓) */
+  const [detectError, setDetectError] = useState<string | null>(null);
   const [baud, setBaud] = useState('1500000');
   const [phase, setPhase] = useState<Phase>('form');
   const [result, setResult] = useState<WizardRunResult | null>(null);
@@ -311,7 +321,7 @@ export function WizardPage({
   const loadPorts = (): void => {
     if (detect === undefined || detectBusy) return;
     setDetectBusy(true);
-    setDetectError(false);
+    setDetectError(null);
     void detect()
       .then((found) => {
         setPorts(found.ports);
@@ -321,7 +331,17 @@ export function WizardPage({
           return found.ports.find((candidate) => candidate.answered)?.path ?? found.ports[0]?.path ?? '';
         });
       })
-      .catch(() => setDetectError(true))
+      .catch((cause: unknown) => {
+        // → **The reason is kept** ✓ → the wording can say what happened ✓
+        //   (the old one said "no serial port found" ✓ → a **wrong fact** ✓
+        //   → the detection had *failed* ✓ → nobody knows whether there is a
+        //   port ✓).
+        const message = cause instanceof Error ? cause.message : String(cause);
+        setDetectError(message);
+        // → **The one exit** ✓ (the failure reaches the log ✓ and the
+        //   activity log ✓).
+        onError?.(envelopeOf(cause));
+      })
       .finally(() => setDetectBusy(false));
   };
 
@@ -559,7 +579,9 @@ export function WizardPage({
                   </button>
                   </span>
                   {detectError ? (
-                    <span className="wizard-hint is-warn">{t(strings.serialNone)}</span>
+                    <span className="wizard-hint is-warn">
+                      {t(strings.detectFailed, { reason: detectError })}
+                    </span>
                   ) : null}
                 </label>
 

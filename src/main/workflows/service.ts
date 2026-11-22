@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { makeError } from '../../shared/errors';
+import { AppError, makeError, type ErrorCode } from '../../shared/errors';
+import { codeForReason } from '../../shared/error-reasons';
 import { runWorkflow, type WorkflowRunDeps, type WorkflowRunResult, type WorkflowStage } from './runner';
-import type { WorkflowRegistry } from './registry';
+import type { WorkflowRegistry, RegisteredWorkflow } from './registry';
 import type { WorkflowPack } from './format';
 
 /**
@@ -93,6 +94,23 @@ export interface WorkflowServiceOptions {
   /** What a workflow needs to run (the connections, the audit, …) */
   runDeps: WorkflowRunDeps;
   /**
+   * **A failed run has to reach the interface** ✓.
+   *
+   * → A run does **not** come back as an IPC failure ✓ (it returned a
+   *   `runId` at once ✓ → nobody waits on it any more ✓) → without a way
+   *   out the failure would be **nowhere** ✓ (the plan: "a failed workflow
+   *   is not shown at all in the interface" ✓).
+   * → It is called **once** ✓ when the run ends in the state `failed` ✓ —
+   *   **not** for a cancellation ✓ (a cancellation is not a failure ✓) and
+   *   **not** for a run that worked ✓.
+   * → The `code` is the code of the **reason** ✓ (the one table of
+   *   `shared/error-reasons.ts` ✓) → a reason nobody knows lands on
+   *   `UNCLASSIFIED` ✓ → the raw reason stays in `reason` ✓.
+   * → **The hook may not break the run** ✓ (it is a listener ✓ — a throwing
+   *   one is swallowed ✓).
+   */
+  onFailure?: (run: { runId: string; workflowId: string; reason: string; code: ErrorCode }) => void;
+  /**
    * The store of the confirmed credentials (the workflow layer and M6 share
    * one — the semantics of a credential exist in one place only: the set of
    * contract `spec/04` section 2.4.1).
@@ -144,8 +162,32 @@ export class WorkflowService {
    *   (no separate gate is added for it today · ADR-D48).
    */
   pack(id: string): WorkflowPack {
-    const found = this.opts.registry.require(id);
+    const found = this.requirePack(id);
     return found.pack;
+  }
+
+  /**
+   * The pack of a workflow id ✓ — **with the code that says "there is no
+   * such pack"** ✓.
+   *
+   * → The registry raises `IPC_INVALID_PAYLOAD` ✓ (it is older than the
+   *   code space ✓) → **the fact is "there is no such pack"** ✓ → the code
+   *   that says so is `not_found` ✓ (the name of the contract ✓ — the agent
+   *   must not get two dialects ✓).
+   * → The **message** stays an English fact sentence ✓ (an engineer reads
+   *   it ✓ · an agent copies it ✓) → the detail carries the id ✓.
+   */
+  private requirePack(id: string): RegisteredWorkflow {
+    try {
+      return this.opts.registry.require(id);
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'IPC_INVALID_PAYLOAD') {
+        throw makeError('not_found', `no such workflow pack: ${id}`, {
+          detail: { id, reason: 'not_found' },
+        });
+      }
+      throw err;
+    }
   }
 
   /**
@@ -179,8 +221,8 @@ export class WorkflowService {
    * Start running a workflow (it returns a `runId` at once — a
    * compile takes a minute, it cannot be waited for synchronously).
    *
-   * @throws when there is no such pack → `IPC_INVALID_PAYLOAD` (it says
-   *   so)
+   * @throws when there is no such pack → `not_found` ✓
+   * @throws when the same workflow is already running → `CONN_BUSY` ✓
    */
   start(
     id: string,
@@ -192,14 +234,17 @@ export class WorkflowService {
     //   pack cannot govern it
     // → The gate is the unified permission area in the settings (the row
     //   of switches — ADR-D47)
-    const registered = this.opts.registry.require(id);
+    const registered = this.requirePack(id);
 
     // ── Concurrency: only one run of the same workflow pack at a time ──
     // → Two workflows competing for the same serial line would interleave
     //   (fact S1)
     for (const existing of this.runs.values()) {
       if (existing.workflowId === id && existing.state === 'running') {
-        throw makeError('IPC_INVALID_PAYLOAD', `workflow "${id}" is running (only one run of the same workflow at a time)`, {
+        // → **The fact is "the same workflow is already running"** ✓ → the
+        //   code that says so is `CONN_BUSY` ✓ (the code of a busy line ✓ —
+        //   it is the same fact as the busy serial port ✓)
+        throw makeError('CONN_BUSY', `workflow "${id}" is running (only one run of the same workflow at a time)`, {
           detail: { workflowId: id, runId: existing.runId },
         });
       }
@@ -240,12 +285,14 @@ export class WorkflowService {
    * → The state becomes `cancelled` (not failed — a cancellation is not
    *   a failure).
    *
-   * @throws when there is no such run → `IPC_INVALID_PAYLOAD` ✓
+   * @throws when there is no such run → `not_found` ✓
    */
   cancel(runId: string): { runId: string } {
     const status = this.runs.get(runId);
     if (status === undefined) {
-      throw makeError('IPC_INVALID_PAYLOAD', `no such run: ${runId}`, { detail: { runId } });
+      // → **The fact is "there is no such run"** ✓ → the code that says so
+      //   is `not_found` ✓ (the name of the contract ✓)
+      throw makeError('not_found', `no such run: ${runId}`, { detail: { runId } });
     }
     // A run that has ended → not a single character of the state changes
     // (idempotent — a cancellation may not turn a `done` into a `cancelled`)
@@ -361,13 +408,48 @@ export class WorkflowService {
         status.finishedAt = this.now();
       }
     }
+    // → **A failed run has to reach the interface** ✓ (once ✓ · a
+    //   cancellation is not a failure ✓ · a run that worked is not a
+    //   failure ✓)
+    if (status.state === 'failed') this.reportFailure(status);
+  }
+
+  /**
+   * **Hand a failed run to the one that shows it** ✓.
+   *
+   * → The run itself did not fail loudly ✓ (it returned a `runId` at once
+   *   ✓ → nobody waits on it any more ✓) → without this the failure would
+   *   be **nowhere** ✓.
+   * → **The code comes from the reason** ✓ (the one table of
+   *   `shared/error-reasons.ts` ✓) → a reason nobody knows lands on
+   *   `UNCLASSIFIED` ✓ → **the raw reason stays in `reason`** ✓ (the code
+   *   alone does not say what the tool actually said ✓).
+   * → **A throwing hook is swallowed** ✓ (it is a listener ✓ — the run has
+   *   already ended ✓ — it may not turn the failure into a crash ✓).
+   */
+  private reportFailure(status: WorkflowRunStatus): void {
+    const onFailure = this.opts.onFailure;
+    if (onFailure === undefined) return;
+    const reason = status.reason ?? 'failed';
+    try {
+      onFailure({
+        runId: status.runId,
+        workflowId: status.workflowId,
+        reason,
+        code: codeForReason(reason),
+      });
+    } catch {
+      // → Swallowed on purpose ✓ (see above ✓)
+    }
   }
 
   /** The status of one run (polling — ADR-D31 R9: poll in the first version) */
   status(runId: string): WorkflowRunStatus {
     const found = this.runs.get(runId);
     if (found === undefined) {
-      throw makeError('IPC_INVALID_PAYLOAD', `no such run: ${runId}`, { detail: { runId } });
+      // → **The fact is "there is no such run"** ✓ → the code that says so
+      //   is `not_found` ✓ (the name of the contract ✓)
+      throw makeError('not_found', `no such run: ${runId}`, { detail: { runId } });
     }
     return found;
   }

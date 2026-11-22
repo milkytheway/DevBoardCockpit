@@ -12,7 +12,7 @@ import {
 } from '../shared/ipc-contract';
 import type { LayoutState } from '../shared/layout';
 import type { HostWorkflowRun } from '../shared/ipc-contract';
-import { AppError, makeError, toAppErrorPayload } from '../shared/errors';
+import { AppError, makeError, toAppErrorPayload, isRetryable, type AppErrorPayload } from '../shared/errors';
 import { PRELOAD_FILE } from '../shared/build-layout';
 import { capabilitiesFor, createConnection } from './hal/registry';
 import { FileHostKeyStore } from './hal/host-keys';
@@ -20,6 +20,7 @@ import { fakeMode, fakeProfileIds, type FakeMode } from './hal/fake/profile';
 import { fakeRouteFor, profilesWithFake } from './hal/fake/wiring';
 import type { Connection } from './hal/connection';
 import { SessionLog } from './logging/session-log';
+import { ErrorLog } from './logging/error-log';
 import { loadProfiles } from './profiles/loader';
 import { selectDevice } from './profiles/device-select';
 import {
@@ -356,6 +357,9 @@ const terminal = new TerminalManager({
   // Register the connection once it has been established; the file transfer module looks it up by id
   onConnectionOpen: (sessionId, connection) => connections.set(sessionId, connection),
   onConnectionClose: (sessionId) => connections.delete(sessionId),
+  // → **A terminal that loses its link is not an invoke that fails** ✓ →
+  //   without this the drop would exist only in a log nobody opens ✗.
+  onError: reportFailure,
 });
 
 // Pushes from the main process to the renderer
@@ -363,6 +367,40 @@ function broadcast(channel: string, ...args: unknown[]): void {
   for (const win of BrowserWindow.getAllWindows()) {
     win.webContents.send(channel, ...args);
   }
+}
+
+/**
+ * The error log — one line per failure, next to the action audit.
+ *
+ * → It is the **only** place a failure survives the closing of the
+ *   application ✓ (the activity log of the renderer is memory only ✓).
+ * → The line keeps the **raw output** of the tool ✓ (adb's `devices` text ✓
+ *   · the Win32 code ✓ · ssh2's `level` ✓) → that is the only thing an agent
+ *   can work with ✓ → a one-line summary would be worthless to it ✓.
+ */
+const errorLog = new ErrorLog(join(userDataDir(), 'logs', 'errors.log'));
+
+/**
+ * A failure that does **not** come back as an IPC failure.
+ *
+ * → A workflow step that failed ✓ · a card whose host call threw ✓ · a
+ *   terminal whose link dropped ✓ · an MCP tool that failed ✓ — none of them
+ *   travels back through an `invoke` ✓ → without this they would be the
+ *   only failures that never reach the one place where failures are shown ✓.
+ * → It goes **into the log** ✓ **and** **to the interface** ✓ → the
+ *   interface shows it in the same pop-up as every other failure ✓.
+ */
+function reportFailure(payload: AppErrorPayload): void {
+  // → **The log is a courtesy** ✓ → a failing write must not swallow the
+  //   push ✓ (the pop-up is the one that matters ✓ → and the activity log
+  //   of the renderer is written from there ✓).
+  try {
+    errorLog.record(payload);
+  } catch {
+    // → The disk is full ✓ · the directory is not writable ✓ · the file is
+    //   locked ✓ — **none of them may take the failure away** ✓.
+  }
+  broadcast(IPC.errorReport, payload);
 }
 
 terminal.onData((sessionId, chunk) => broadcast(IPC.terminalData, sessionId, chunk));
@@ -389,6 +427,10 @@ const runtime = new TagRuntime({
   userPacksDir: userBoardsDir(),
   createConnection: createConnectionFor,
   createLog: (label, transport) => new SessionLog({ label, transport, dataDir: userDataDir() }),
+  // → **The runtime does not throw** ✓ → its failures never come back
+  //   through an invoke ✓ → without this they would be the only failures
+  //   that reach neither the log nor the interface ✗.
+  onError: reportFailure,
 });
 
 /**
@@ -577,6 +619,23 @@ const workflowService = new WorkflowService({
    *  (implementation decision record ADR-D48 ✓): the existence of a workflow
    *  pack is itself the explanation ✓ — the gate is the unified permission
    *  area in settings ✓ (implementation decision record ADR-D47 ✓) */
+  /**
+   * **A run that failed** ✓ — it does not come back through an invoke ✓
+   * (the run is started in the background ✓) → without this the failure
+   * would exist only in the run record ✓ → the interface would show a run
+   * that stopped and say nothing about why ✗.
+   */
+  onFailure: (run) =>
+    reportFailure({
+      code: run.code,
+      message: `the workflow "${run.workflowId}" failed at the step: ${run.reason}`,
+      // → **The code decides** ✓ (the retryable codes are fixed ✓ — a
+      //   timeout of a workflow step is retryable ✓).
+      retryable: isRetryable(run.code),
+      at: Date.now(),
+      scope: { runId: run.runId },
+      detail: { source: 'generic', reason: run.reason },
+    }),
 });
 
 /**
@@ -608,6 +667,19 @@ function toHostRun(status: WorkflowRunStatus): HostWorkflowRun {
         : { stepId: status.current.stepId, kind: status.current.kind, at: status.current.at },
     startedAt: status.startedAt,
     outputs: status.outputs,
+    // → **Why the run failed** ✓ (the free reason of the step ✓ — the
+    //   agent side still sees it ✓ — the contract is unchanged ✓) → without
+    //   it a failed run was **invisible** in the interface ✓.
+    reason: status.reason ?? null,
+    // → **How far it got** ✓ (the steps ✓) → the same reduced shape the
+    //   card sees ✓ (no role ✓ — that is topology ✓).
+    stages: status.stages.map((stage) => ({
+      stepId: stage.stepId,
+      kind: stage.kind,
+      ok: stage.ok,
+      verified: stage.verified,
+      ...(stage.reason === undefined ? {} : { reason: stage.reason }),
+    })),
   };
 }
 
@@ -660,6 +732,10 @@ async function startMcpServer(): Promise<void> {
       // implementation decision record ADR-D47 ✓ · ADR-D48 ✓)
       permissions,
       workflows: workflowService,
+      // → **A tool that fails is not an IPC failure** ✓ (the agent gets its
+      //   reason ✓ — the contract is unchanged ✓) → behind it the failure
+      //   carries a **code** ✓ → it lands in the log ✓ and in the interface ✓.
+      onError: reportFailure,
       // **The version the agent sees** ✓ — **the one of this application** ✓
       // (`app.getVersion()` ✓ — the packaged metadata ✓) → **not a copy of it
       // in the code** ✓ (a copy drifts ✓ and the agent believes the old one ✓).
@@ -744,6 +820,10 @@ const cards = createCardWiring({
     subscribe: (cb) => runtime.subscribe(cb),
   },
   broadcast: (channel, ...args) => broadcast(channel, ...args),
+  // → **A card whose host call threw** ✓ → it is not an invoke that fails
+  //   ✗ (the card gets its own answer ✓) → without this the failure would
+  //   reach nobody ✗.
+  onError: reportFailure,
   currentConnectionId: () => runtime.status.profileId ?? null,
   connectionInfo: (connectionId) => {
     const profile = listProfiles().find((p) => p.id === connectionId);
@@ -960,6 +1040,19 @@ handle(IPC.wizardRun, async (input) => {
       bundledAdbDir,
     },
   );
+  // → **The wizard returns its outcome** ✓ → the invoke does **not** fail ✓
+  //   → without this the failure would never reach the log ✗ → and the
+  //   pop-up would only learn about it from the renderer ✓ (half of the
+  //   record ✗).
+  if (!result.ok) {
+    reportFailure({
+      code: result.code ?? 'UNCLASSIFIED',
+      message: result.message,
+      retryable: false,
+      at: Date.now(),
+      detail: { source: 'generic', kind: result.kind },
+    });
+  }
   return result;
 });
 
@@ -1075,7 +1168,13 @@ function handle<T>(channel: IpcChannel, fn: (...args: unknown[]) => T | Promise<
     try {
       return { ok: true, value: await fn(...args) };
     } catch (err) {
-      return { ok: false, error: toAppErrorPayload(err) };
+      const error = toAppErrorPayload(err);
+      // → **Every failure that comes back through an invoke lands in the
+      //   log** ✓ (this is the one convergence point ✓) → the interface
+      //   gets it through the failed result ✓ → it is **not** pushed again
+      //   ✓ (it would show up twice ✓).
+      errorLog.record(error);
+      return { ok: false, error };
     }
   });
 }

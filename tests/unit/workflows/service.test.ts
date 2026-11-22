@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkflowRegistry } from '../../../src/main/workflows/registry';
 import { WorkflowService } from '../../../src/main/workflows/service';
+import { AppError, type ErrorCode } from '../../../src/shared/errors';
 import type { WorkflowRunDeps } from '../../../src/main/workflows/runner';
 import type { ConnectionProfile } from '../../../src/main/profiles/schema';
 import type { Connection, ExecResult } from '../../../src/main/hal/connection';
@@ -34,7 +35,15 @@ interface TestPack {
   version: string;
   inputs: Record<string, { type: string; required?: boolean; maxLength?: number; default?: unknown }>;
   roles: Record<string, { purpose: string; profile: string }>;
-  steps: { id: string; kind: string; role: string; cmd: string; danger?: string }[];
+  steps: { id: string; kind: string; role: string; cmd: string; danger?: string; readback?: { kind: string } }[];
+}
+
+/** What the service hands to the `onFailure` hook (the shape of the contract) */
+interface WorkflowFailure {
+  runId: string;
+  workflowId: string;
+  reason: string;
+  code: ErrorCode;
 }
 
 const PACK: TestPack = {
@@ -72,6 +81,27 @@ const DANGEROUS_PACK = {
   ],
 } as TestPack;
 
+/**
+ * A workflow whose step **fails** ✓.
+ *
+ * → The step carries a criterion of its own (`command_ok` ✓) → the exit
+ *   code of the command is read ✓ → the reason of the step is
+ *   `readback_mismatch` ✓ → **a reason nobody knows** ✓ (it is not in the
+ *   reason → code table ✓).
+ */
+const FAILING_PACK: TestPack = {
+  ...PACK,
+  steps: [
+    {
+      id: 'boom',
+      kind: 'exec',
+      role: 'build',
+      cmd: 'boom {input:project}',
+      readback: { kind: 'command_ok' },
+    },
+  ],
+};
+
 function yamlOf(pack: TestPack): string {
   const steps = pack.steps
     .map((s) =>
@@ -80,6 +110,7 @@ function yamlOf(pack: TestPack): string {
         `    kind: ${s.kind}`,
         `    role: ${s.role}`,
         ...(s.danger === undefined ? [] : [`    danger: ${s.danger}`]),
+        ...(s.readback === undefined ? [] : ['    readback:', `      kind: ${s.readback.kind}`]),
         `    cmd: "${s.cmd}"`,
       ].join('\n'),
     )
@@ -117,7 +148,7 @@ afterEach(() => {
 
 function service(
   pack: TestPack = PACK,
-  harnessOpts: { gate?: boolean; throwOnAudit?: boolean } = {},
+  harnessOpts: { gate?: boolean; throwOnAudit?: boolean; failCommand?: string; throwOnFailure?: boolean } = {},
 ): {
   svc: WorkflowService;
   reg: WorkflowRegistry;
@@ -127,6 +158,8 @@ function service(
   acquired: string[];
   /** The profiles of the roles that a run gave back ✓ */
   released: string[];
+  /** The runs the service reported as failed ✓ (the `onFailure` hook ✓) */
+  failures: WorkflowFailure[];
   /** Hands over one command that gets stuck */
   releaseOne: () => void;
   /** Waits until n commands are stuck */
@@ -156,17 +189,20 @@ function service(
     // **It recognises the cancel signal** (a real HAL recognises it — if the fake device did not,
     // the criterion "the step in flight really stops" **could never be tested**)
     // → and **it gets a window of 20ms** (otherwise the cancellation is always one step too late)
-    exec: async (_command: string, opts?: { signal?: AbortSignal }): Promise<ExecResult> => {
+    exec: async (command: string, opts?: { signal?: AbortSignal }): Promise<ExecResult> => {
       if (harnessOpts.gate === true) {
         await new Promise<void>((r) => waiting.push(r));
       } else {
         await new Promise((r) => setTimeout(r, 20));
       }
       const cancelled = opts?.signal?.aborted === true;
+      // → **A command that fails** ✓ (the step then fails with the reason
+      //   `readback_mismatch` ✓ — a reason nobody knows ✓)
+      const failed = harnessOpts.failCommand !== undefined && command.includes(harnessOpts.failCommand);
       return {
-        exitCode: cancelled ? null : 0,
+        exitCode: cancelled ? null : failed ? 1 : 0,
         stdout: 'hi',
-        stderr: '',
+        stderr: failed ? 'the command failed' : '',
         durationMs: 20,
         timedOut: false,
         ...(cancelled ? { cancelled: true } : {}),
@@ -181,6 +217,8 @@ function service(
   } as unknown as Connection;
   const acquired: string[] = [];
   const released: string[] = [];
+  /** The runs the service reported as failed ✓ (the `onFailure` hook ✓) */
+  const failures: WorkflowFailure[] = [];
   const deps: WorkflowRunDeps = {
     // (the connection stand-in: every target goes through the same fake connection — the unit tests of the workflow layer do not test the transport)
     targets: {
@@ -211,6 +249,12 @@ function service(
   const svc = new WorkflowService({
     registry: reg,
     runDeps: deps,
+    // → **A failed run has to reach the interface** ✓ (the hook ✓)
+    onFailure: (failure) => {
+      failures.push(failure);
+      // → **A throwing hook may not break the run** ✓ (it is a listener ✓)
+      if (harnessOpts.throwOnFailure === true) throw new Error('the failure hook blew up');
+    },
   });
   return {
     svc,
@@ -219,6 +263,7 @@ function service(
     deps,
     acquired,
     released,
+    failures,
     releaseOne: () => waiting.shift()?.(),
     auditCount: () => auditCalls,
     untilWaiting: async (n: number): Promise<void> => {
@@ -500,5 +545,151 @@ describe('WorkflowService · the targets', () => {
     expect(h.acquired.length).toBeGreaterThan(0);
     // → **and given back** ✓ (the connection is closed then ✓)
     expect(h.released).toEqual(h.acquired);
+  });
+});
+
+/**
+ * The code of the error a call raises ✓.
+ *
+ * → **The code is the handle** ✓ (the design record §3 ✓) → the tests
+ *   branch on it ✓ → **not on the wording** ✓ (the wording is free ✓).
+ */
+function codeOf(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (err) {
+    return err instanceof AppError ? err.code : `not an AppError (${String(err)})`;
+  }
+  return 'did not throw';
+}
+
+/**
+ * The workflow layer **speaks the one code space** ✓.
+ *
+ * → Before this version every failure of this layer was
+ *   `IPC_INVALID_PAYLOAD` ✓ → an agent could not tell "there is no such
+ *   pack" from "the input is wrong" from "it is already running" ✓ ✗ →
+ *   it had to read the wording ✓ (the guessing the design record removes ✓).
+ */
+describe('the workflow service · it speaks the one code space', () => {
+  it('**there is no such workflow pack → `not_found`** (the name of the contract ✓)', () => {
+    const { svc } = service();
+    expect(codeOf(() => svc.start('nobody', {}))).toBe('not_found');
+    expect(codeOf(() => svc.pack('nobody'))).toBe('not_found');
+  });
+
+  it('**the same workflow is already running → `CONN_BUSY`**', async () => {
+    const h = service();
+    const { runId } = h.svc.start('demo.run', { project: 'x' });
+    expect(codeOf(() => h.svc.start('demo.run', { project: 'x' }))).toBe('CONN_BUSY');
+    // Wait for it to finish → it may run again
+    for (let i = 0; i < 50 && h.svc.status(runId).state === 'running'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(codeOf(() => h.svc.start('demo.run', { project: 'x' }))).not.toBe('CONN_BUSY');
+  });
+
+  it('**there is no such run → `not_found`**', () => {
+    const { svc } = service();
+    expect(codeOf(() => svc.status('wf-nope'))).toBe('not_found');
+    expect(codeOf(() => svc.cancel('wf-nope'))).toBe('not_found');
+  });
+
+  it('**the message stays an English fact sentence** (an engineer reads it ✓ · an agent copies it ✓)', () => {
+    const { svc } = service();
+    expect(() => svc.start('nobody', {})).toThrow(/no such workflow pack/);
+    expect(() => svc.status('wf-nope')).toThrow(/no such run/);
+  });
+
+  it('**the detail carries the id** (the agent may look it up ✓)', () => {
+    const { svc } = service();
+    let caught: unknown;
+    try {
+      svc.start('nobody', {});
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(AppError);
+    const detail = (caught as AppError).detail as Record<string, unknown> | undefined;
+    expect(detail?.['id']).toBe('nobody');
+  });
+});
+
+/**
+ * **A failed run has to reach the interface** ✓ (the plan: "a failed
+ * workflow is not shown at all in the interface" ✓).
+ *
+ * → The run does **not** come back as an IPC failure ✓ (it returned a
+ *   `runId` at once ✓ → nobody is waiting on it any more ✓) → without a
+ *   way out the failure would be **nowhere** ✓.
+ */
+describe('the workflow service · a failed run reaches the interface', () => {
+  it('**the hook fires once for a failed run**', async () => {
+    const h = service(FAILING_PACK, { failCommand: 'boom' });
+    const { runId } = h.svc.start('demo.run', { project: 'x' });
+    for (let i = 0; i < 50 && h.svc.status(runId).state === 'running'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(h.svc.status(runId).state).toBe('failed');
+    expect(h.failures).toHaveLength(1);
+    expect(h.failures[0]?.runId).toBe(runId);
+    expect(h.failures[0]?.workflowId).toBe('demo.run');
+  });
+
+  it('**the hook does not fire for a cancelled run** (a cancellation is not a failure ✓)', async () => {
+    const h = service(PACK, { gate: true });
+    const { runId } = h.svc.start('demo.run', { project: 'x' });
+    await h.untilWaiting(1);
+    h.svc.cancel(runId);
+    h.releaseOne();
+    // Wait for it to unwind on its own
+    for (let i = 0; i < 50 && h.svc.status(runId).stages.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.svc.status(runId).state).toBe('cancelled');
+    expect(h.failures).toHaveLength(0);
+  });
+
+  it('**the hook does not fire for a successful run**', async () => {
+    const h = service();
+    const { runId } = h.svc.start('demo.run', { project: 'x' });
+    for (let i = 0; i < 50 && h.svc.status(runId).state === 'running'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(h.svc.status(runId).state).toBe('done');
+    expect(h.failures).toHaveLength(0);
+  });
+
+  it('**the code of the hook is the mapped code of the reason**', async () => {
+    const h = service();
+    // → **The required input is missing** ✓ → the reason of the run is
+    //   `invalid_params` ✓ → the table maps it to `IPC_INVALID_PAYLOAD` ✓
+    const { runId } = h.svc.start('demo.run', {});
+    for (let i = 0; i < 50 && h.svc.status(runId).state === 'running'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(h.failures[0]?.reason).toBe('invalid_params');
+    expect(h.failures[0]?.code).toBe('IPC_INVALID_PAYLOAD');
+  });
+
+  it('**a reason nobody knows → `UNCLASSIFIED`** (the raw reason stays ✓)', async () => {
+    const h = service(FAILING_PACK, { failCommand: 'boom' });
+    const { runId } = h.svc.start('demo.run', { project: 'x' });
+    for (let i = 0; i < 50 && h.svc.status(runId).state === 'running'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(h.failures[0]?.reason).toBe('readback_mismatch');
+    expect(h.failures[0]?.code).toBe('UNCLASSIFIED');
+  });
+
+  it('**a throwing hook does not break the run** (it is a listener ✓)', async () => {
+    const h = service(FAILING_PACK, { failCommand: 'boom', throwOnFailure: true });
+    const { runId } = h.svc.start('demo.run', { project: 'x' });
+    for (let i = 0; i < 50 && h.svc.status(runId).state === 'running'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    // → The run still ended in the state `failed` ✓ (the hook did not take it away ✓)
+    expect(h.svc.status(runId).state).toBe('failed');
   });
 });

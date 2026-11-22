@@ -15,6 +15,7 @@ import { aliasVars, themeCss } from '../../shared/theme/map';
 import { baseStyleBlock } from '../../shared/theme/base-css';
 import type { CardPermissions } from './permissions';
 import type { CardInstanceInfo, CardRequest, CardResponse } from '../../shared/ipc-contract';
+import type { ErrorReporter } from '../../shared/errors';
 import { normalizeLayout } from '../../shared/layout';
 import type { LayoutState } from '../../shared/layout';
 import type { ThemeName } from '../../shared/theme/seed';
@@ -96,6 +97,17 @@ export interface CardWiringDeps {
   /** The current skin */
   theme?: () => ThemeName;
   now?: () => number;
+  /**
+   * **The failures that do not come back as an IPC failure** ✓.
+   *
+   * → A host call of a card that threw is answered to the card as
+   *   `{ok:false, reason}` ✓ → that is a **successful** invoke ✓ → the
+   *   renderer never sees it ✗.
+   * → This hook is the way out ✓ → the **main process wires it once** ✓
+   *   (here it is only passed on ✓ → this module does not know that the
+   *   renderer exists ✓).
+   */
+  onError?: ErrorReporter;
 }
 
 export interface CardWiring {
@@ -184,6 +196,7 @@ export function createCardWiring(deps: CardWiringDeps): CardWiring {
     ...(deps.actionsFor === undefined ? {} : { actionsFor: deps.actionsFor }),
     ...(deps.workflowsFor === undefined ? {} : { workflowsFor: deps.workflowsFor }),
     ...(deps.bootLogFor === undefined ? {} : { bootLogFor: deps.bootLogFor }),
+    ...(deps.onError === undefined ? {} : { onError: deps.onError }),
     connectionInfo: deps.connectionInfo,
   });
 

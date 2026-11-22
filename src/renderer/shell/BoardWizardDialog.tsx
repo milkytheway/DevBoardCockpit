@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { WizardRunResult } from '../../shared/ipc-contract';
 import type { BoardDetection } from '../../shared/board-setup';
+import type { AppErrorPayload } from '../../shared/errors';
 import { CloseIcon } from './Icons';
 import { useT, type Localised } from './i18n';
 import { WizardPage, type WizardRequest } from './pages/WizardPage';
@@ -20,11 +21,14 @@ export function BoardWizardDialog({
   detect,
   onInstalled,
   onClose,
+  onError,
 }: {
   run: (input: WizardRequest) => Promise<WizardRunResult>;
   detect?: () => Promise<BoardDetection>;
   onInstalled?: () => void;
   onClose: () => void;
+  /** **The one exit** ✓ — the failure of the detection goes there ✓ */
+  onError?: (envelope: AppErrorPayload) => void;
 }): JSX.Element {
   const t = useT();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -117,6 +121,7 @@ export function BoardWizardDialog({
             detect={detect}
             onInstalled={onInstalled}
             onClose={onClose}
+            onError={onError}
           />
         </div>
       </div>

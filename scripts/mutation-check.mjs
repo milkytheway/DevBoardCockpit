@@ -110,14 +110,14 @@ const MUTATIONS = [
   },
   {
     name: 'C6 the renderer presents the error',
-    file: 'src/renderer/shell/ErrorBar.tsx',
-    check: ['npx', 'vitest', 'run', 'tests/web/shell-error.test.tsx'],
-    expect: 'shows why it failed (with the real shape)',
+    file: 'src/renderer/shell/ErrorDialog.tsx',
+    check: ['npx', 'vitest', 'run', 'tests/web/error-dialog.test.tsx'],
+    expect: 'shows the message of the failure and the object it is about',
     apply: (s) =>
       replace(
         s,
-        '    <div className="shell-error" role="alert">\n      <span>{message}</span>',
-        '    <div className="shell-error" role="alert">\n      <span>{\'broken\'}</span>',
+        '          <p className="error-dialog__message">{envelope.message}</p>',
+        '          <p className="error-dialog__message">{\'broken\'}</p>',
       ),
   },
   {
@@ -135,8 +135,8 @@ const MUTATIONS = [
     apply: (s) =>
       replace(
         s,
-        '  if (!result.ok) throw appErrorToException(result.error);',
-        '  // mutation: it does not unwrap, it takes the failure for a success',
+        '    throw appErrorToException(result.error);',
+        '    return result.value as T; // mutation: it does not unwrap, it takes the failure for a success',
       ),
   },
   {
@@ -2100,28 +2100,31 @@ const MUTATIONS = [
   },
   {
     name: 'M231 the adb path: **the `platform-tools_*` with a version has to be found** ✓ (that is where the adb of this machine is ✓)',
-    file: 'src/main/util/settings.ts',
-    check: ['npx', 'vitest', 'run', 'tests/unit/util/settings.test.ts'],
-    expect: '`resolveAdbPath` **finds the `platform-tools_*` that carries the version** (the one fixed on 2026-11-16)',
+    file: 'src/main/util/adb-locate.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/adb-locate.test.ts'],
+    expect: 'platform-tools_r*',
     apply: (s) =>
       replace(
         s,
-        `    const candidates = readdirSync(downloads)
-      .filter((name) => name.startsWith('platform-tools'))
-      .map((name) => join(downloads, name, 'platform-tools', 'adb.exe'));`,
-        '    const candidates: string[] = []; // mutation: it does not scan Downloads any more',
+        `    return readdirSync(downloads, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith('platform-tools_r'))
+      .map((entry) => entry.name)
+      .sort();`,
+        '    return []; // mutation: it does not scan Downloads any more',
       ),
   },
   {
-    name: 'M232 building a connection: **the entry point has to resolve the adb path itself** ✓ (the CLI and the application may not each look for their own ✓)',
-    file: 'src/main/hal/registry.ts',
-    check: ['npx', 'vitest', 'run', 'tests/unit/util/settings.test.ts'],
-    expect: '`createConnection` **resolves the adb path itself** (the CLI has to get it as well — fixed on 2026-11-16)',
+    name: 'M232 the chain of the adb: **the configuration of the person comes first** ✓ (the order of the design record §6.2 ✓)',
+    file: 'src/main/util/adb-locate.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/adb-locate.test.ts'],
+    expect: '→ the bundled copy → PATH',
     apply: (s) =>
       replace(
         s,
-        '  const adbPath = opts.adbPath ?? resolveAdbPath(loadSettings(settingsPath()));',
-        '  const adbPath = opts.adbPath ?? "adb"; // mutation: the entry point does not resolve it any more',
+        `  // ── 1. the configuration of the user ──
+  const configured = settings.hostTools.adb;`,
+        `  // ── 1. the configuration of the user ──
+  const configured = null as string | null; // mutation: the configuration is skipped`,
       ),
   },
 
@@ -2602,6 +2605,118 @@ const MUTATIONS = [
         s,
         "    transport === 'adb'\n      ? `**the ADB connection failed**",
         "    transport === 'adb' && false\n      ? `**the ADB connection failed**",
+      ),
+  },
+  /* ── 0.2.0: the failures land on stable codes (the design record of
+     2026-11-23 §3 ✓) — a code that is wrong is a handle that lies to the
+     agent ✓ → the mutants below break one code each ✓ and the test that
+     guards it has to turn red ✓. ── */
+  {
+    name: 'M243 the SSH host key mismatch **is refused** (✓ **trust on first use** ✓ — a host whose key changed is refused ✓)',
+    file: 'src/main/hal/ssh.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/ssh.test.ts'],
+    expect: 'the connection fails with SSH_HOST_KEY_MISMATCH and both fingerprints in the detail',
+    apply: (s) =>
+      replace(
+        s,
+        '          throw mismatch;\n        };',
+        '          return true; // mutation: the host key is not checked any more\n        };',
+      ),
+  },
+  {
+    name: 'M244 the sharing violation of a serial port is **busy** (✓ **Win32 32** ✓ — the case the old text criterion missed ✓)',
+    file: 'src/main/hal/serial-errors.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/serial.test.ts'],
+    expect: 'Win32 32 (the sharing violation) → the port is busy',
+    apply: (s) =>
+      replace(
+        s,
+        "  [32, { failure: 'busy', rawCode: 32 }],",
+        "  [32, { failure: 'unclassified', rawCode: 32 }], // mutation",
+      ),
+  },
+  {
+    name: 'M245 an adb device in the state **offline** has its own code (✓ **not the generic "connection failed"** ✓)',
+    file: 'src/main/hal/adb.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/adb.test.ts'],
+    expect: 'the state offline is ADB_DEVICE_OFFLINE',
+    apply: (s) =>
+      replace(
+        s,
+        "  if (text.startsWith('offline')) return 'ADB_DEVICE_OFFLINE';",
+        "  if (text.startsWith('offline')) return 'UNCLASSIFIED'; // mutation",
+      ),
+  },
+  {
+    name: 'M246 a configured adb that **cannot be run** is skipped (✓ **the path exists is not the adb works** ✓)',
+    file: 'src/main/util/adb-locate.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/adb-locate.test.ts'],
+    expect: 'exists but does not run',
+    apply: (s) =>
+      replace(
+        s,
+        '    result = await probe(candidate);',
+        '    result = { ok: true }; // mutation: nothing is really run',
+      ),
+  },
+  {
+    name: 'M247 a read that times out **produces the code CONN_TIMEOUT** (✓ **the reason "timeout" of the contract is reachable** ✓)',
+    file: 'src/main/tags/sampler.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/tags-sampler.test.ts'],
+    expect: 'the timeout produces the code',
+    apply: (s) =>
+      replace(
+        s,
+        "          makeError('CONN_TIMEOUT', detail, { detail: { source: 'connection', raw: detail } }),",
+        "          makeError('CONN_CLOSED', detail, { detail: { source: 'connection', raw: detail } }), // mutation",
+      ),
+  },
+  {
+    name: 'M248 a busy serial port is a **port problem** in the wizard (✓ **not "the board said nothing"** ✓)',
+    file: 'src/main/wizard/run.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/wizard-first-truth.test.ts'],
+    expect: '→ the serial port cannot be opened',
+    apply: (s) =>
+      replace(
+        s,
+        "    case 'SERIAL_PORT_NOT_FOUND':\n    case 'PORT_BUSY':\n    case 'CONN_OPEN_FAILED':",
+        "    case 'SERIAL_PORT_NOT_FOUND':\n    case 'CONN_OPEN_FAILED': // mutation: the busy port is lost",
+      ),
+  },
+  {
+    name: 'M249 the preload **keeps the payload** of a failed invoke (✓ **the bridge drops the code of a thrown error** ✓)',
+    file: 'src/preload/index.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/preload.test.ts'],
+    expect: 'the payload of the failure is kept — the thrown error cannot carry it across the bridge',
+    apply: (s) =>
+      replace(
+        s,
+        '    failures.push(result.error);',
+        '    // mutation: the payload is dropped — the code never reaches the renderer',
+      ),
+  },
+  {
+    name: 'M250 the renderer finds the code of a failure **through the kept payload** (✓ **otherwise every invoke failure is an INTERNAL** ✓)',
+    file: 'src/renderer/shell/error-envelope.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/error-vocabulary.test.ts'],
+    expect: 'the code is found through the payload the preload kept',
+    apply: (s) =>
+      replace(
+        s,
+        '  const kept = keptEnvelope(cause);\n  if (kept !== null) return kept;',
+        '  const kept = null; // mutation: the kept payload is not looked at',
+      ),
+  },
+  {
+    name: 'M251 a failure of a connection knows **which board** it is about (✓ **the merge key of the pop-up is the code plus the board** ✓)',
+    file: 'src/main/hal/connection.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/serial.test.ts'],
+    expect: 'which board',
+    apply: (s) =>
+      replace(
+        s,
+        '  return { profileId: profile.id, boardId: deviceKeyOf(profile) };',
+        '  return { profileId: profile.id }; // mutation: the board is not carried',
       ),
   },
 ];

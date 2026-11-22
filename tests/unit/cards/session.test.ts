@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { CardSessionManager } from '../../../src/main/cards/session';
 import type { CardPermissions } from '../../../src/main/cards/permissions';
+import { makeError, type AppErrorPayload } from '../../../src/shared/errors';
 
 /**
  * The **resource lifecycle** of a card session (RF-4).
@@ -298,5 +299,136 @@ describe('the session · the **result** of an action is not collapsed into an en
     });
     // The number of subscriptions did not pass the limit → it may not fail
     expect(res.ok).toBe(true);
+  });
+});
+
+/**
+ * **A host call that threw** — the failure that does **not** come back as an
+ * IPC failure ✓.
+ *
+ * → The card gets `{ok:false, reason}` ✓ (contract §7.7 ✓) — and that answer
+ *   is a **successful invoke** ✓ → the renderer never sees it ✗ → nobody
+ *   would know that the call of the card broke ✗.
+ * → Behind it the failure goes into the **same code space** ✓ and reaches the
+ *   one place where failures are shown ✓.
+ */
+describe('the session · a host call that threw', () => {
+  /**
+   * A manager whose **write side throws** ✓ — the write side is the layer
+   * that talks to the board ✓ (a board that is gone throws ✓).
+   */
+  const managerWithThrowingAction = (
+    onError?: (payload: AppErrorPayload) => void,
+    error: Error = new Error('the board did not answer'),
+  ) =>
+    new CardSessionManager({
+      runtime: { readings: () => [], subscribe: () => () => undefined } as never,
+      permsFor: () => ({ read: [], write: ['led.set'] }),
+      actionsFor: () => ({
+        invoke: () => {
+          throw error;
+        },
+      }),
+      ...(onError === undefined ? {} : { onError }),
+    });
+
+  const requestOfTheCard = {
+    instanceId: 'inst-1',
+    id: 'r1',
+    method: 'actions.invoke',
+    args: { id: 'led.set', params: { value: 1 } },
+  };
+
+  it('the card still gets `{ok:false, reason}` — **the shape of the contract does not change**', async () => {
+    const m = managerWithThrowingAction();
+    m.open('inst-1', 'action-card', 'board-a');
+    const res = await m.handle(requestOfTheCard);
+    expect(res).toMatchObject({ id: 'r1', ok: false, reason: 'the board did not answer' });
+  });
+
+  it('the hook receives the envelope with the mapped code', async () => {
+    const seen: AppErrorPayload[] = [];
+    const m = managerWithThrowingAction((p) => seen.push(p));
+    m.open('inst-1', 'action-card', 'board-a');
+    await m.handle(requestOfTheCard);
+
+    expect(seen).toHaveLength(1);
+    const payload = seen[0]!;
+    // → A reason that is not in the table lands on `UNCLASSIFIED` ✓ (not on
+    //   `INTERNAL` ✓ — that one means "not an AppError" ✗)
+    expect(payload.code).toBe('UNCLASSIFIED');
+    expect(payload.message).toBe('the board did not answer');
+    // → **The original text goes into the detail** ✓ (the code alone does not
+    //   say what the host actually said ✓)
+    expect(payload.detail).toMatchObject({
+      source: 'generic',
+      reason: 'the board did not answer',
+    });
+    // → The scope names the card ✓
+    expect(payload.scope).toMatchObject({ cardId: 'action-card' });
+  });
+
+  it('a reason the reason table knows keeps the code of the contract', async () => {
+    const seen: AppErrorPayload[] = [];
+    const m = managerWithThrowingAction((p) => seen.push(p), new Error('timeout'));
+    m.open('inst-1', 'action-card', 'board-a');
+    await m.handle(requestOfTheCard);
+
+    expect(seen[0]?.code).toBe('timeout');
+  });
+
+  it('an AppError keeps its own code — the code is the handle of the failure', async () => {
+    const seen: AppErrorPayload[] = [];
+    const m = managerWithThrowingAction(
+      (p) => seen.push(p),
+      makeError('CONN_CLOSED', 'the link to the board dropped'),
+    );
+    m.open('inst-1', 'action-card', 'board-a');
+    await m.handle(requestOfTheCard);
+
+    // → Running the *message* through the reason table would throw the code
+    //   away ✗ — the very information the table exists for ✗
+    expect(seen[0]?.code).toBe('CONN_CLOSED');
+  });
+
+  it('the scope carries the run id when the request is about a run', async () => {
+    const seen: AppErrorPayload[] = [];
+    const m = new CardSessionManager({
+      runtime: { readings: () => [], subscribe: () => () => undefined } as never,
+      permsFor: () => ({ read: [], write: [], workflows: ['demo.run'] }),
+      workflowsFor: () => ({
+        list: () => [],
+        run: () => ({ ok: true, runId: 'run-1' }),
+        status: () => {
+          throw new Error('the run is not there');
+        },
+      }),
+      onError: (p) => seen.push(p),
+    });
+    m.open('inst-1', 'workflow-card', 'board-a');
+    const res = await m.handle({
+      instanceId: 'inst-1',
+      id: 'r1',
+      method: 'workflows.status',
+      args: { runId: 'run-7' },
+    });
+
+    expect(res).toMatchObject({ ok: false, reason: 'the run is not there' });
+    expect(seen[0]?.scope).toMatchObject({ cardId: 'workflow-card', runId: 'run-7' });
+  });
+
+  it('a hook that throws does not break the card — one card may not take the workbench down', async () => {
+    let calls = 0;
+    const m = managerWithThrowingAction(() => {
+      calls += 1;
+      throw new Error('the channel to the pop-up is broken');
+    });
+    m.open('inst-1', 'action-card', 'board-a');
+    const res = await m.handle(requestOfTheCard);
+
+    // The hook really ran (otherwise this case would pass without testing anything ✗)
+    expect(calls).toBe(1);
+    // The card still gets its answer — the broken notification changed nothing
+    expect(res).toMatchObject({ ok: false, reason: 'the board did not answer' });
   });
 });

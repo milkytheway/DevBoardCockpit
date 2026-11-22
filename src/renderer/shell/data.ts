@@ -9,7 +9,11 @@ import type { LayoutState, LayoutUnit, ViewDensity } from '../../shared/layout';
 import { defaultUnit, withDensity, withUnits } from '../../shared/layout';
 import type { RuntimeStatus } from '../../shared/runtime-status';
 import type { TagReading } from '../../shared/tag-reading';
+import type { AppErrorPayload, ErrorCode } from '../../shared/errors';
 import { CardBroker } from '../cards/broker';
+import { envelopeOf } from './error-envelope';
+import { ErrorDedup } from './error-dedup';
+import { isSuppressed, suppressCode } from './error-suppression';
 import type { ActivityEntry, ActivityLevel } from './types';
 
 /**
@@ -30,8 +34,17 @@ import type { ActivityEntry, ActivityLevel } from './types';
  * and it jumped back" happens.
  */
 
-/** Reports a failure to the shell's error bar. Stable across renders. */
-export type ReportError = (message: string) => void;
+/**
+ * Hands a failure to the one place where failures are shown.
+ *
+ * → It carries the **envelope** ✓ (the code ✓ · the message ✓ · the detail
+ *   ✓ · the scope ✓) and not a sentence ✓ — because the sentence is written
+ *   by the **layer that knows the facts** ✓ and the pop-up needs the facts
+ *   ✓ (the scope tells it *what* the failure is about ✓).
+ * → Before the envelope the channel carried a single string ✓ → the pop-up
+ *   had no code to show ✗ and no scope to merge on ✗ (the design record §7 ✓).
+ */
+export type ReportError = (envelope: AppErrorPayload) => void;
 
 /** Keep the latest callback without making effects depend on it. */
 function useLatest<T>(value: T): { current: T } {
@@ -60,9 +73,7 @@ export function useConnections(reportError: ReportError): {
     void api
       .connectionsList()
       .then((list) => setConnections(list))
-      .catch((cause: unknown) =>
-        report.current(cause instanceof Error ? cause.message : String(cause)),
-      );
+      .catch((cause: unknown) => report.current(envelopeOf(cause)));
   }, [report]);
 
   useEffect(() => {
@@ -95,9 +106,7 @@ export function usePermissions(reportError: ReportError): {
     void api
       .permissionsList()
       .then((list) => setRows(list))
-      .catch((cause: unknown) =>
-        report.current(cause instanceof Error ? cause.message : String(cause)),
-      );
+      .catch((cause: unknown) => report.current(envelopeOf(cause)));
   }, [report]);
 
   useEffect(() => {
@@ -111,9 +120,7 @@ export function usePermissions(reportError: ReportError): {
       void api
         .permissionsSet(actor, op, allowed)
         .then(refresh)
-        .catch((cause: unknown) =>
-          report.current(cause instanceof Error ? cause.message : String(cause)),
-        );
+        .catch((cause: unknown) => report.current(envelopeOf(cause)));
     },
     [refresh, report],
   );
@@ -168,9 +175,7 @@ export function useCards(reportError: ReportError): {
     void api
       .cardsList()
       .then((list) => setCards(list))
-      .catch((cause: unknown) =>
-        report.current(cause instanceof Error ? cause.message : String(cause)),
-      );
+      .catch((cause: unknown) => report.current(envelopeOf(cause)));
   }, [report]);
 
   useEffect(() => {
@@ -239,9 +244,7 @@ export function useLayout(reportError: ReportError): {
         layoutRef.current = loaded;
         setLayout(loaded);
       })
-      .catch((cause: unknown) =>
-        report.current(cause instanceof Error ? cause.message : String(cause)),
-      );
+      .catch((cause: unknown) => report.current(envelopeOf(cause)));
   }, [report]);
 
   useEffect(() => {
@@ -255,9 +258,7 @@ export function useLayout(reportError: ReportError): {
         layoutRef.current = loaded;
         setLayout(loaded);
       })
-      .catch((cause: unknown) =>
-        report.current(cause instanceof Error ? cause.message : String(cause)),
-      );
+      .catch((cause: unknown) => report.current(envelopeOf(cause)));
     return () => {
       disposed = true;
     };
@@ -270,7 +271,7 @@ export function useLayout(reportError: ReportError): {
       const api = window.cockpit;
       if (!api) return;
       void api.layoutSet(next).catch((cause: unknown) => {
-        report.current(cause instanceof Error ? cause.message : String(cause));
+        report.current(envelopeOf(cause));
       });
     },
     [report],
@@ -358,6 +359,204 @@ export function useActivity(limit = 200): {
   );
 
   return { activity, log };
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   The one exit — every failure comes out of here
+   ══════════════════════════════════════════════════════════════════ */
+
+/**
+ * The codes a **link that opened again** clears.
+ *
+ * → The rule of the design record §7.2 ✓: "the same merge key pops up once
+ *   per session ✓ · until an operation of that kind **succeeded** once ✓" ✓ →
+ *   and for a dropped link the success is **the link opening again** ✓ — not
+ *   a command that happened to run ✓.
+ * → So the list holds the codes that describe **the link or the path to the
+ *   board** ✓ — the port that is busy ✓ the host that is unreachable ✓ the
+ *   device that is offline ✓ the credential that was refused ✓ — and **not**
+ *   the codes that describe **one request** ✓ (`CONN_BUSY` ✓ — another
+ *   command was running ✓ · the runtime sampling fine does not make the
+ *   connection idle ✓).
+ */
+export const CONNECTION_CODES: readonly ErrorCode[] = [
+  'CONN_OPEN_FAILED',
+  'CONN_CLOSED',
+  'CONN_TIMEOUT',
+  'PORT_BUSY',
+  'FILE_TRANSFER_FAILED',
+  'SERIAL_PORT_NOT_FOUND',
+  'SSH_AUTH_NO_CREDENTIAL',
+  'SSH_AUTH_REJECTED',
+  'SSH_HOST_UNREACHABLE',
+  'SSH_HOST_KEY_MISMATCH',
+  'ADB_TOOL_MISSING',
+  'ADB_DEVICE_OFFLINE',
+  'ADB_DEVICE_UNAUTHORIZED',
+  'device_absent',
+  'timeout',
+];
+
+/**
+ * Let the connection failures of that board show again ✓.
+ *
+ * → The design record §7.2 ✓: a merge key pops up **once per session** ✓ —
+ *   "until an operation of that kind succeeded once" ✓ → and for a dropped
+ *   link the success is **the link opening again** ✓ (not a command that
+ *   happened to run ✓).
+ * → The ids are **both** the board ✓ and the connection ✓ — the merge key is
+ *   whichever the failing layer knew ✓ (the board ✓ when it knew it ✓ · the
+ *   connection ✓ when it did not ✓) → so both are cleared ✓.
+ * → With **no** id at all ✓ (the runtime runs on something that is not a
+ *   board ✓) the code is cleared **everywhere** ✓ — the success was not
+ *   about a board ✓.
+ */
+export function clearConnectionFailures(
+  succeed: (code: ErrorCode, boardId?: string) => void,
+  boardId: string | null,
+  profileId: string | null,
+): void {
+  const ids = [boardId, profileId].filter((id): id is string => id !== null);
+  for (const code of CONNECTION_CODES) {
+    if (ids.length === 0) {
+      succeed(code);
+      continue;
+    }
+    for (const id of ids) succeed(code, id);
+  }
+}
+
+/**
+ * What the merge rule decided about a failure ✓.
+ *
+ * | Verdict | What it means |
+ * |---|---|
+ * | `shown` | the pop-up opens ✓ (and the failure is remembered ✓) |
+ * | `muted` | the user asked not to see this class of failure again ✓ (§7.3 ✓) |
+ * | `duplicate` | this failure was already shown ✓ (§7.2 ✓) |
+ */
+export type ErrorVerdict = 'shown' | 'muted' | 'duplicate';
+
+/**
+ * The merge rule ✓ (the design record §7.2 ✓).
+ *
+ * → **The list of the muted codes wins** ✓ → the pop-up does not open ✓.
+ * → **Then the memory of the shown failures** ✓ → the same code on the same
+ *   board does not open it a second time ✓ (`ErrorDedup` ✓ · the merge key
+ *   is the code plus the board ✓).
+ * → **Then the pop-up opens** ✓ and the failure is remembered ✓.
+ *
+ * → The muted list is a **parameter** ✓ and not read here ✓ — the caller
+ *   owns the storage ✓ (the shell ✓) → so this stays testable ✓.
+ */
+export function admitError(
+  envelope: AppErrorPayload,
+  dedup: ErrorDedup,
+  isMuted: (code: ErrorCode) => boolean,
+): ErrorVerdict {
+  if (isMuted(envelope.code)) return 'muted';
+  if (dedup.alreadyShown(envelope)) return 'duplicate';
+  dedup.markShown(envelope);
+  return 'shown';
+}
+
+/**
+ * The line the activity log gets ✓.
+ *
+ * → It carries the **code** ✓ and the message ✓ — the code is what a person
+ *   or an agent looks for ✓ and the message says what happened ✓.
+ * → The log is written **whatever the pop-up does** ✓ (§7.3 ✓: the mute
+ *   hides the pop-up ✓ · never the fact ✓).
+ */
+export function errorLogLine(envelope: AppErrorPayload): string {
+  return `${envelope.code} · ${envelope.message}`;
+}
+
+/** The exit the shell draws ✓. */
+export interface ErrorExit {
+  /** The failure the pop-up shows — `null` when there is none ✓ */
+  envelope: AppErrorPayload | null;
+  /** The one door every failure comes through ✓ */
+  report: ReportError;
+  /** The pop-up goes away ✓ */
+  close: () => void;
+  /** Mute a class of failure ✓ (the list is written down ✓) */
+  suppress: (code: ErrorCode) => void;
+  /** A success of that kind — the failure of that kind may show again ✓ */
+  succeed: (code: ErrorCode, boardId?: string) => void;
+}
+
+/**
+ * The one exit of the shell ✓.
+ *
+ * → **Both paths go through it** ✓: the failure of an IPC call ✓ (the hooks
+ *   below hand it over ✓) and the failure the host pushes over
+ *   `IPC.errorReport` ✓ (a workflow step that failed ✓ · a card whose host
+ *   call threw ✓ · a terminal whose link dropped ✓) → one pop-up serves both
+ *   ✓ (the design record §7.4 ✓) → and the merge rule therefore applies to
+ *   both ✓ (otherwise the same failure would pop up twice ✓ — once from each
+ *   path ✓).
+ * → The **memory of the shown failures lives here** ✓ → it survives the
+ *   re-renders ✓ and it dies with the window ✓ (once per session ✓).
+ */
+export function useErrorExit(
+  log: (level: ActivityLevel, message: string) => void,
+): ErrorExit {
+  /**
+   * The failures that are waiting to be shown ✓ (**a queue** ✓).
+   *
+   * → The pop-up shows **one** at a time ✓ → a failure that arrives while
+   *   another one is open must **not replace it** ✓ (the one that was
+   *   replaced was already marked as shown ✓ → it would never be seen ✓ and
+   *   it would never come back ✗).
+   * → So they wait their turn ✓ → closing the pop-up brings the next one ✓.
+   */
+  const [queue, setQueue] = useState<AppErrorPayload[]>([]);
+  const envelope = queue.length > 0 ? (queue[0] as AppErrorPayload) : null;
+  // → The memory is created once ✓ — a new instance per render would forget
+  //   everything the render before it showed ✗.
+  const dedupRef = useRef<ErrorDedup | null>(null);
+  if (dedupRef.current === null) dedupRef.current = new ErrorDedup();
+  const dedup = dedupRef.current;
+
+  const report = useCallback(
+    (failure: AppErrorPayload) => {
+      // → **The log first** ✓ — the fact is recorded even when the pop-up
+      //   stays shut ✓ (§7.3 ✓).
+      log('error', errorLogLine(failure));
+      if (admitError(failure, dedup, isSuppressed) !== 'shown') return;
+      // → **It waits its turn** ✓ (the pop-up shows one at a time ✓).
+      setQueue((waiting) => [...waiting, failure]);
+    },
+    [dedup, log],
+  );
+
+  // → The failures the host pushes ✓ → the same door ✓.
+  useEffect(() => {
+    const api = window.cockpit;
+    if (!api || typeof api.onError !== 'function') return undefined;
+    return api.onError((payload: AppErrorPayload) => report(payload));
+  }, [report]);
+
+  // → Closing the pop-up brings the next failure ✓ (the queue ✓).
+  const close = useCallback(() => setQueue((waiting) => waiting.slice(1)), []);
+
+  const suppress = useCallback((code: ErrorCode) => {
+    suppressCode(code);
+    // → The pop-up goes away with the mute ✓ — the user asked for silence ✓.
+    // → **And the waiting failures of that code go with it** ✓ (they would
+    //   never be shown ✓ — the user asked for silence ✓).
+    setQueue((waiting) => waiting.filter((failure) => failure.code !== code));
+  }, []);
+
+  const succeed = useCallback(
+    (code: ErrorCode, boardId?: string) => {
+      dedup.clearFor(code, boardId);
+    },
+    [dedup],
+  );
+
+  return { envelope, report, close, suppress, succeed };
 }
 
 /**

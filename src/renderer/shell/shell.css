@@ -520,22 +520,6 @@ select {
   font-size: 11.5px;
 }
 
-.shell-error {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 0 20px 10px;
-  padding: 8px 12px;
-  border: 1px solid color-mix(in srgb, var(--cockpit-danger) 45%, transparent);
-  border-radius: var(--cockpit-radius-panel);
-  background: var(--shell-danger-soft);
-  color: var(--cockpit-danger);
-  font-size: 12px;
-}
-.shell-error span {
-  flex: 1 1 auto;
-}
-
 .app-scroll {
   flex: 1 1 auto;
   min-height: 0;
@@ -1318,6 +1302,177 @@ select {
   padding: 16px 12px;
   color: var(--cockpit-text-dim);
   font-size: 12px;
+}
+
+/* ---------- the one error exit ---------- */
+
+/*
+ * The overlay is the **palette's** overlay ✓ (the same surface ✓ · the same
+ * radius ✓ · the same tokens ✓) — but it sits **above the wizard** ✓
+ * (z-index 500 ✓) because the failure of the wizard has to be readable while
+ * the wizard is still open ✓.
+ */
+.palette-backdrop.error-backdrop {
+  z-index: 600;
+  align-items: center;
+  padding-top: 0;
+}
+
+.error-dialog__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--shell-hairline);
+}
+.error-dialog__headline {
+  min-width: 0;
+}
+.error-dialog__eyebrow {
+  display: block;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--cockpit-text-faint);
+}
+.error-dialog__title {
+  margin: 3px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--cockpit-danger);
+}
+.error-dialog__body {
+  padding: 14px 16px;
+  /* → The body is the part that grows ✓ (the raw output of the tool is long
+   *   ✓) → so it is the part that scrolls ✓ (the head and the actions stay
+   *   put ✓). */
+  min-height: 0;
+  overflow: auto;
+}
+.error-dialog__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.error-dialog__label {
+  flex: none;
+  font-size: 11px;
+  color: var(--cockpit-text-faint);
+}
+/* → The code in a box ✓ — it is the handle the agent gets ✓ → it has to
+ *   look like a handle ✓ (monospace ✓ · a border ✓) and not like a
+ *   sentence ✓. */
+.error-dialog__code {
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--cockpit-danger) 42%, transparent);
+  border-radius: var(--cockpit-radius-control);
+  background: var(--shell-danger-soft);
+  color: var(--cockpit-danger);
+  font-size: 11.5px;
+}
+.error-dialog__flag {
+  padding: 1px 6px;
+  border: 1px solid var(--shell-hairline);
+  border-radius: var(--cockpit-radius-control);
+  color: var(--cockpit-text-faint);
+  font-size: 10.5px;
+}
+/* → "Not retryable" is the quieter of the two ✓ — it says what the code
+ *   table says ✓ and nothing more ✓. */
+.error-dialog__flag.is-final {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--cockpit-bg) 55%, transparent);
+}
+.error-dialog__message {
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--cockpit-text);
+}
+.error-dialog__scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.error-dialog__scope li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.error-dialog__scope-label {
+  color: var(--cockpit-text-faint);
+}
+.error-dialog__detail-block {
+  margin-top: 12px;
+}
+.error-dialog__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--cockpit-text-dim);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.error-dialog__detail {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--shell-hairline);
+  border-radius: var(--cockpit-radius-panel);
+  background: color-mix(in srgb, var(--cockpit-bg) 55%, transparent);
+  color: var(--cockpit-text-dim);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.error-dialog__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--shell-hairline);
+}
+
+/* ---------- the muted error codes (the settings page) ---------- */
+
+.muted-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  border: 1px solid var(--shell-hairline);
+  border-radius: var(--cockpit-radius-panel);
+  overflow: hidden;
+}
+.muted-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+}
+.muted-row + .muted-row {
+  border-top: 1px solid var(--shell-hairline);
+}
+.muted-row__text {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--cockpit-text-dim);
+}
+.muted-row__text code {
+  color: var(--cockpit-danger);
 }
 
 /* ---------- responsive ---------- */

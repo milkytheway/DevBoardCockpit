@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AppErrorPayload } from '../../shared/errors';
+import { envelopeOf } from '../shell/error-envelope';
 import type { ConnectionCapabilities } from '../../shared/ipc-contract';
 import { useT, type Localised } from '../shell/i18n';
 
@@ -59,6 +61,12 @@ export interface FileBrowserProps {
   onPull: (connectionId: string, remotePath: string) => void;
   /** Lists a remote directory. The host runs the transfer */
   listRemote: (connectionId: string, remotePath: string) => Promise<RemoteEntry[]>;
+  /**
+   * **The one exit** ✓ — the failure of a listing is reported there ✓ (the
+   * inline text below says *where* it happened ✓ · the exit says *what* it
+   * was ✓ — the code ✓ · the log ✓ · the activity log ✓).
+   */
+  onError?: (envelope: AppErrorPayload) => void;
   /** The current remote directory; the root by default */
   remotePath?: string;
 }
@@ -85,6 +93,7 @@ export function FileBrowser({
   onPush,
   onPull,
   listRemote,
+  onError,
   remotePath = '/',
 }: FileBrowserProps): JSX.Element {
   const [remote, setRemote] = useState<RemoteEntry[]>([]);
@@ -132,6 +141,9 @@ export function FileBrowser({
         if (seq !== loadSeq.current) return;
         setError(err instanceof Error ? err.message : String(err));
         setRemote([]);
+        // → **The one exit** ✓ — the inline text says where it happened ✓ ·
+        //   the exit says what it was ✓ (the code ✓ · the log ✓).
+        onError?.(envelopeOf(err));
       } finally {
         if (seq === loadSeq.current) setBusy(false);
       }

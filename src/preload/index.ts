@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
 import { IPC, type CockpitApi, type IpcChannel, type IpcResult } from '../shared/ipc-contract';
-import { appErrorToException } from '../shared/errors';
+import { appErrorToException, type AppErrorPayload } from '../shared/errors';
 import type { TagReading } from '../shared/tag-reading';
 
 /**
@@ -21,9 +21,54 @@ import type { TagReading } from '../shared/tag-reading';
  * 2. **Proxying `webUtils.getPathForFile`**: since Electron 32 `File.path` is
  *    gone, and `webUtils` can only be called in the renderer / preload.
  */
+/**
+ * The failures the invokes reported.
+ *
+ * ── Why they are kept here ──
+ *
+ * → **The context bridge rebuilds a thrown error on the far side** ✓ →
+ *   only `message` and `stack` survive ✓ → **the code, the detail, the scope
+ *   and the moment are gone** ✓ (measured on Electron 34.5.8 ✓ — a preload
+ *   that throws an `AppError` with a `code` arrives in the renderer as a
+ *   plain `Error` with **two** own properties ✓).
+ * → The error code is **the handle the agent gets** ✓ → losing it at the
+ *   boundary would make every failure an `INTERNAL` ✗ → so the payload is
+ *   kept **here** ✓ and the renderer reads it back ✓.
+ * → **Plain data crosses the bridge intact** ✓ (that is what the push
+ *   channels use ✓) → the payload is plain data ✓ → it arrives whole ✓.
+ * → The lookup is by the **message** ✓ — the message is the one thing the
+ *   bridge does carry ✓ → and the renderer asks for it in the same tick as
+ *   the rejection ✓ (the catch handler runs in the first microtask ✓).
+ */
+const failures: AppErrorPayload[] = [];
+
+/** How many failures are kept (the renderer asks for one in the same tick ✓ — a handful is plenty ✓) */
+const FAILURE_MEMORY = 16;
+
+/**
+ * The payload of the failure whose message is the given one.
+ *
+ * → The **most recent** one wins ✓ (two failures with the same message have
+ *   the same code ✓ → the older one is just as good ✓).
+ */
+function failureFor(message: string): AppErrorPayload | undefined {
+  for (let i = failures.length - 1; i >= 0; i -= 1) {
+    const candidate = failures[i];
+    if (candidate !== undefined && candidate.message === message) return candidate;
+  }
+  return undefined;
+}
+
 async function invoke<T>(channel: IpcChannel, ...args: unknown[]): Promise<T> {
   const result = (await ipcRenderer.invoke(channel, ...args)) as IpcResult<T>;
-  if (!result.ok) throw appErrorToException(result.error);
+  if (!result.ok) {
+    // → **The payload is kept before the throw** ✓ → the thrown error only
+    //   carries the message across the bridge ✓ → the renderer finds the
+    //   payload by that message ✓.
+    failures.push(result.error);
+    while (failures.length > FAILURE_MEMORY) failures.shift();
+    throw appErrorToException(result.error);
+  }
   return result.value;
 }
 
@@ -87,7 +132,20 @@ export const api: CockpitApi = {
     ipcRenderer.on(IPC.tagsChanged, handler);
     return () => ipcRenderer.off(IPC.tagsChanged, handler);
   },
+  // → **The failures that do not come back as an IPC failure** ✓ (a workflow
+  //   step that failed ✓ · a card whose host call threw ✓ · a terminal whose
+  //   link dropped ✓) → they carry the same envelope ✓ → the shell shows
+  //   them in the same pop-up ✓.
+  onError: (cb) => {
+    const handler = (_e: IpcRendererEvent, payload: AppErrorPayload): void => cb(payload);
+    ipcRenderer.on(IPC.errorReport, handler);
+    return () => ipcRenderer.off(IPC.errorReport, handler);
+  },
   getPathForFile: (file) => webUtils.getPathForFile(file),
+  // → **The payload of the failure the last failed invoke carried** ✓ (the
+  //   bridge drops the custom properties of a thrown error ✓ — see the note
+  //   above ✓) → the renderer asks for it by the message of the rejection ✓.
+  failureFor: (message) => failureFor(message),
 };
 
 contextBridge.exposeInMainWorld('cockpit', api);

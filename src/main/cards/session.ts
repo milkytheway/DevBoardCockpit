@@ -3,6 +3,15 @@ import { permissionCovers, type CardPermissions } from './permissions';
 import { TagsService, type TagsServiceDeps } from './tags-service';
 import type { TagReading } from '../../shared/tag-reading';
 import type { CardRequest, CardResponse } from '../../shared/ipc-contract';
+import {
+  AppError,
+  makeError,
+  toAppErrorPayload,
+  type AppErrorPayload,
+  type ErrorReporter,
+  type ErrorScope,
+} from '../../shared/errors';
+import { codeForReason, reasonDetail } from '../../shared/error-reasons';
 
 /**
  * The **session** of one card instance.
@@ -73,6 +82,19 @@ export interface CardSessionManagerDeps {
   bootLogFor?: (cardId: string) => CardServices['bootLog'];
   /** The identity of the current connection (for `capabilities()`) */
   connectionInfo?: (connectionId: string | null) => { label: string; transport: string } | null;
+  /**
+   * **The failures that do not come back as an IPC failure** ✓.
+   *
+   * → A host call that threw is answered to the card as `{ok:false, reason}`
+   *   ✓ — and **that is a successful invoke** ✓ → the renderer never sees it
+   *   ✗ → nobody would know that the card's call broke ✗.
+   * → So it is handed to the **one place where failures are shown** ✓ (the
+   *   main process wires it once ✓ — this layer does not know that the
+   *   renderer exists ✓).
+   * → **It may not break the card** ✓ — a hook that throws is swallowed ✓
+   *   (contract §6: "one card crashing does not affect the other cards" ✓).
+   */
+  onError?: ErrorReporter;
 }
 
 /**
@@ -272,13 +294,101 @@ export class CardSessionManager {
       }
       return { id: req.id, ok: true, value };
     } catch (err) {
-      return {
-        id: req.id,
-        ok: false,
-        reason: err instanceof Error ? err.message : String(err),
-      };
+      const reason = err instanceof Error ? err.message : String(err);
+      // → **The shape the card sees does not change** ✓ (`{ok:false, reason}`
+      //   ✓ — contract §7.7 ✓ · a card is written against it ✗ → changing it
+      //   breaks every card ✗).
+      // → **Behind it the failure goes into the same code space** ✓ and
+      //   reaches the one place where failures are shown ✓ (this answer is a
+      //   **successful** invoke ✗ → without the hook nobody would see it ✗).
+      this.reportFailure(err, reason, scopeFor(session, args));
+      return { id: req.id, ok: false, reason };
     }
   }
+
+  /**
+   * Hands a thrown host call to the one place where failures are shown.
+   *
+   * → **The hook may not break the card** ✓ — a notification that throws may
+   *   not turn a card's failure into the failure of the whole workbench ✗
+   *   (contract §6 ✓).
+   */
+  private reportFailure(err: unknown, reason: string, scope: ErrorScope): void {
+    const hook = this.deps.onError;
+    if (hook === undefined) return;
+    try {
+      hook(cardFailureEnvelope(err, reason, scope));
+    } catch {
+      /* the notification is a courtesy — the failure is already answered to the card */
+    }
+  }
+}
+
+/**
+ * The envelope of a card failure that the host swallowed.
+ *
+ * ── Why the card still gets `{ok:false, reason}` ──
+ *
+ * → The contract (`spec/03` §7.7) says "no method throws: on failure it
+ *   returns `{ok:false, reason}`" ✓ → **the shape the card sees does not
+ *   change** ✓ (every card is written against that shape ✗).
+ * → But it **is** a failure ✓ → it goes into the **same code space** as
+ *   every other failure of the workbench ✓ (the code is the handle an agent
+ *   branches on ✓ — three vocabularies would mean three translations ✗).
+ *
+ * ── How the code is found ──
+ *
+ * → An `AppError` is **already in the code space** ✓ → its code is kept ✓
+ *   (running its *message* through the reason table would throw the code
+ *   away ✗ — the very information the table exists for ✗).
+ * → Everything else is a **free-form string** ✓ → it goes through the reason
+ *   table ✓ (`codeForReason` ✓) → a string that is not in the table lands on
+ *   `UNCLASSIFIED` ✓ (not on `INTERNAL` ✓ — that one means "not an AppError"
+ *   ✗ → the only useful information the agent has would be thrown away ✗).
+ * → **The original text goes into the detail** ✓ (the code alone does not
+ *   say what the host actually said ✓).
+ */
+export function cardFailureEnvelope(
+  err: unknown,
+  reason: string,
+  scope: ErrorScope,
+): AppErrorPayload {
+  if (err instanceof AppError) {
+    return toAppErrorPayload(
+      makeError(err.code, err.message, {
+        retryable: err.retryable,
+        ...(err.detail === undefined ? {} : { detail: err.detail }),
+        // → The scope of the layer that knows ✓ (the card id ✓ · the run id ✓)
+        //   **on top of** the scope the error already carried ✓ (the board ✓ ·
+        //   the profile ✓ — they are facts the lower layer knows ✗ and this
+        //   layer cannot invent ✗).
+        scope: { ...err.scope, ...scope },
+        at: err.at,
+      }),
+    );
+  }
+  return toAppErrorPayload(
+    makeError(codeForReason(reason), reason, {
+      detail: reasonDetail(reason),
+      scope,
+    }),
+  );
+}
+
+/**
+ * The scope of a card failure: **which card** ✓ and **which run** ✓.
+ *
+ * → The card id is the instance of the card ✓ (the layer that knows it ✓).
+ * → The run id is the one the **request carries** ✓ (`workflows.status` is
+ *   about a run ✓) → a request that is not about a run has none ✓ (an
+ *   invented run id would be a lie ✗).
+ */
+function scopeFor(session: CardSession, args: Record<string, unknown>): ErrorScope {
+  const runId = args['runId'];
+  return {
+    cardId: session.cardId,
+    ...(typeof runId === 'string' && runId.length > 0 ? { runId } : {}),
+  };
 }
 
 /**

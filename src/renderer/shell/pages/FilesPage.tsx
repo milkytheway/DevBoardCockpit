@@ -1,4 +1,5 @@
 import type { FileEndpointInfo } from '../../../shared/ipc-contract';
+import type { AppErrorPayload } from '../../../shared/errors';
 import { FileBrowser } from '../../files/FileBrowser';
 import { useT, type Localised } from '../i18n';
 import { FolderIcon } from '../Icons';
@@ -46,6 +47,7 @@ export function FilesPage({
   onPush,
   onPull,
   onRetry,
+  onError,
   note,
 }: {
   /** The link the host picked ✓ (`null` = there is none ✓) */
@@ -58,6 +60,8 @@ export function FilesPage({
   onPull: (connectionId: string, remotePath: string) => void;
   /** Look for a link again ✓ (the board may have been plugged in ✓) */
   onRetry?: () => void;
+  /** **The one exit** ✓ — the failures of this page go there ✓ */
+  onError?: (envelope: AppErrorPayload) => void;
   note?: string | null;
 }): JSX.Element {
   const t = useT();
@@ -97,6 +101,8 @@ export function FilesPage({
             }
             onPush={onPush}
             onPull={onPull}
+            // → **The one exit** ✓ (the failures of the file page go there ✓).
+            onError={onError}
           />
         </div>
       ) : (

@@ -49,28 +49,75 @@ describe('the error handling of the preload', () => {
     mocks.send.mockReset();
   });
 
-  it('when the main process reports a failure, what is thrown is an exception that carries the error code, and the message is not changed by a character', async () => {
+  it('when the main process reports a failure, the message reaches the renderer unchanged', async () => {
     mocks.invoke.mockResolvedValue({
       ok: false,
-      error: { code: 'PORT_BUSY', message: 'the serial port COM3 is busy', retryable: false },
+      error: { code: 'PORT_BUSY', message: 'the serial port COM3 is busy', retryable: false, at: 1 },
     });
 
     await expect(api.terminalOpen('board-serial')).rejects.toThrow('the serial port COM3 is busy');
-    await expect(api.terminalOpen('board-serial')).rejects.toMatchObject({
-      code: 'PORT_BUSY',
-    });
   });
 
   it('what is thrown is an instance of Error — it does not degrade to [object Object] across the IPC', async () => {
     mocks.invoke.mockResolvedValue({
       ok: false,
-      error: { code: 'PORT_BUSY', message: 'the serial port COM3 is busy', retryable: false },
+      error: { code: 'PORT_BUSY', message: 'the serial port COM3 is busy', retryable: false, at: 1 },
     });
 
     const err = await api.terminalOpen('board-serial').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect(String(err)).toContain('the serial port COM3 is busy');
     expect(String(err)).not.toContain('[object Object]');
+  });
+
+  /**
+   * **The code cannot travel on the exception.**
+   *
+   * → **Measured** on the Electron of this repository (34.5.8 ✓): the
+   *   context bridge **rebuilds** a thrown error on the far side ✓ → only
+   *   `message` and `stack` survive ✓ → the `code` ✓ the `detail` ✓ the
+   *   `scope` ✓ and even the `name` are **gone** ✓.
+   * → The error code is the handle the agent gets ✓ → so the payload is
+   *   **kept by the preload** ✓ and the renderer reads it back by the
+   *   message of the rejection ✓ (the one thing the bridge does carry ✓).
+   *
+   * → **The old test asserted that the thrown error carries the code** ✓ →
+   *   that was true **in the mocked environment** ✓ and **false in the
+   *   real application** ✓ → it was a guard that guarded nothing ✓.
+   */
+  it('the payload of the failure is kept — the thrown error cannot carry it across the bridge', async () => {
+    mocks.invoke.mockResolvedValue({
+      ok: false,
+      error: {
+        code: 'PORT_BUSY',
+        message: 'the serial port COM3 is busy',
+        retryable: false,
+        at: 1,
+        detail: { source: 'serial', port: 'COM3', rawCode: 32 },
+        scope: { profileId: 'board-serial' },
+      },
+    });
+
+    const err = await api.terminalOpen('board-serial').catch((e: unknown) => e);
+    // → What the bridge really delivers ✓ (the message ✓ — nothing else ✓)
+    expect(String(err)).toContain('the serial port COM3 is busy');
+
+    // → And the payload is there ✓ — with the code ✓ the detail ✓ and the
+    //   scope ✓ — so the pop-up can show the code ✓.
+    const kept = api.failureFor('the serial port COM3 is busy');
+    expect(kept?.code).toBe('PORT_BUSY');
+    expect(kept?.detail?.['rawCode']).toBe(32);
+    expect(kept?.scope?.profileId).toBe('board-serial');
+  });
+
+  it('a failure of another message is not confused with it', async () => {
+    mocks.invoke.mockResolvedValue({
+      ok: false,
+      error: { code: 'PORT_BUSY', message: 'the serial port COM3 is busy', retryable: false, at: 1 },
+    });
+    await api.terminalOpen('board-serial').catch(() => undefined);
+
+    expect(api.failureFor('something else entirely')).toBeUndefined();
   });
 
   it('on success the value is handed over as it is', async () => {

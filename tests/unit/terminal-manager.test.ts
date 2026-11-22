@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { TerminalManager } from '../../src/main/terminal/manager';
+import type { AppErrorPayload } from '../../src/shared/errors';
 
 /**
  * A fake connection: it records the data written to the remote side and keeps
@@ -15,6 +16,13 @@ const fakeConn = (caps: { pty: boolean }) => {
     capabilities: () => ({ exec: true, pty: caps.pty, files: false, exitCode: false }),
     open: async () => {}, close: async () => {},
     exec: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false }),
+    /**
+     * **The link error of the connection** ✓ — it is `undefined` while the
+     * link lives ✓ and it is set **before** the session exits ✓ (that is the
+     * order of the real thing ✓ — the error comes first ✓ · the exit is the
+     * consequence ✓).
+     */
+    lastError: undefined as Error | undefined,
     openSession: () => ({
       write: (d: string) => written.push(d),
       resize: vi.fn(), close: vi.fn(), exitCode: null,
@@ -27,6 +35,8 @@ const fakeConn = (caps: { pty: boolean }) => {
     emit: (chunk: string) => dataCb?.(chunk),
     /** Simulates "the remote side exited on its own" */
     exit: (code: number | null) => exitCb?.(code),
+    /** Simulates "the link died" (the connection remembers why ✓) */
+    dropLink: (err: Error) => { conn.lastError = err; },
   };
 };
 
@@ -64,7 +74,11 @@ function fakeLog() {
  * reads the profile — **the two sources of the capability bits contradicted
  * each other**.
  */
-const mgrWith = (conn: unknown, log?: ReturnType<typeof fakeLog>) => {
+const mgrWith = (
+  conn: unknown,
+  log?: ReturnType<typeof fakeLog>,
+  onError?: (payload: AppErrorPayload) => void,
+) => {
   const pty = (conn as { capabilities: () => { pty: boolean } }).capabilities().pty;
   return new TerminalManager({
     listProfiles: () => [
@@ -72,6 +86,7 @@ const mgrWith = (conn: unknown, log?: ReturnType<typeof fakeLog>) => {
     ],
     createConnection: () => conn as never,
     createLog: () => (log ? log.log : fakeLog().log) as never,
+    ...(onError === undefined ? {} : { onError }),
   });
 };
 
@@ -315,5 +330,83 @@ describe('the cases added by the third re-review', () => {
     mgr.write(sessionId, 'ls\r');
     // The pipe mode: the return key sends an LF (not the raw \r)
     expect(written).toEqual(['ls\n']);
+  });
+});
+
+/**
+ * **The link died** — the failure that does **not** come back as an IPC
+ * failure ✓.
+ *
+ * → A terminal that loses its link in the middle is **not** an invoke that
+ *   fails ✓ → nobody is waiting for an answer ✗ → without a way out the
+ *   failure only exists in the log file ✗ → "the board went offline and the
+ *   workbench does not say a word" ✗ (the same defect as the tab that stays
+ *   open on a dead channel ✓).
+ * → So the manager hands it to the **one place where failures are shown** ✓.
+ */
+describe('the terminal · the link died (the failure does not come back as an IPC failure)', () => {
+  it('the connection reports a lastError → the hook gets CONN_CLOSED and the verbatim message', async () => {
+    const seen: AppErrorPayload[] = [];
+    const { conn, dropLink, exit } = fakeConn({ pty: true });
+    const mgr = mgrWith(conn, undefined, (p) => seen.push(p));
+
+    const { sessionId } = await mgr.open('p1');
+    dropLink(new Error('the serial port COM3 was closed by the device'));
+    exit(null);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(seen).toHaveLength(1);
+    const payload = seen[0]!;
+    // → The code is **already in the table** ✓ (`CONN_CLOSED` ✓) → no new
+    //   code is made up ✓
+    expect(payload.code).toBe('CONN_CLOSED');
+    // → **The message of the tool is transcribed, not paraphrased** ✓
+    expect(payload.detail).toMatchObject({
+      source: 'connection',
+      raw: 'the serial port COM3 was closed by the device',
+      target: 'p1',
+    });
+    // → The scope names the session and the profile ✓
+    expect(payload.scope?.sessionId).toBe(sessionId);
+    expect(payload.scope?.profileId).toBe('p1');
+    // → The table decides whether a retry can help ✓ (the link may come back ✓)
+    expect(payload.retryable).toBe(true);
+  });
+
+  it('a session that ends **without** a lastError (the user typed `exit`) → the hook is not called', async () => {
+    // → A normal end of a session is **not a failure** ✓ → every session that
+    //   ends normally would pop up an error ✗ → and a pop-up that cries wolf
+    //   is a pop-up the person switches off ✗.
+    const seen: AppErrorPayload[] = [];
+    const { conn, exit } = fakeConn({ pty: true });
+    const mgr = mgrWith(conn, undefined, (p) => seen.push(p));
+
+    await mgr.open('p1');
+    exit(0);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(seen).toEqual([]);
+  });
+
+  it('a hook that throws does not break the terminal — a broken notification may not take the session down', async () => {
+    let calls = 0;
+    const { conn, dropLink, exit } = fakeConn({ pty: true });
+    const mgr = mgrWith(conn, undefined, () => {
+      calls += 1;
+      throw new Error('the channel to the pop-up is broken');
+    });
+    const seen: Array<number | null> = [];
+    mgr.onExit((_id, code) => seen.push(code));
+
+    const { sessionId } = await mgr.open('p1');
+    dropLink(new Error('the link is gone'));
+    expect(() => exit(null)).not.toThrow();
+    await new Promise((r) => setTimeout(r, 10));
+
+    // The hook really ran (otherwise this case would pass without testing anything ✗)
+    expect(calls).toBe(1);
+    // The session was still closed out — the notification did not take the layer with it
+    expect(seen).toEqual([null]);
+    expect(() => mgr.write(sessionId, 'x')).toThrow();
   });
 });

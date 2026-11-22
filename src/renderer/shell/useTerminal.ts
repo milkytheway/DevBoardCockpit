@@ -3,6 +3,7 @@ import type { ConnectionInfo } from '../../shared/ipc-contract';
 import { interpolate, pick, type Locale, type Localised } from './i18n';
 import type { TerminalTab } from './types';
 import type { ReportError } from './data';
+import { envelopeOf } from './error-envelope';
 
 /** The wording of the terminal hook, in both languages. */
 const strings = {
@@ -141,9 +142,7 @@ export function useTerminal(
             interpolate(pick(strings.openedTerminal, localeRef.current), { label }),
           );
         })
-        .catch((cause: unknown) =>
-          report.current(cause instanceof Error ? cause.message : String(cause)),
-        );
+        .catch((cause: unknown) => report.current(envelopeOf(cause)));
     },
     [connections, sessions],
   );
@@ -163,9 +162,7 @@ export function useTerminal(
             interpolate(pick(strings.openedAnother, localeRef.current), { label }),
           );
         })
-        .catch((cause: unknown) =>
-          report.current(cause instanceof Error ? cause.message : String(cause)),
-        );
+        .catch((cause: unknown) => report.current(envelopeOf(cause)));
     },
     [connections],
   );

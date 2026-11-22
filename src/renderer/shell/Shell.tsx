@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CardInstanceInfo } from '../../shared/ipc-contract';
+import { wizardFailureEnvelope } from './BoardSetup';
 import { BoardWizardDialog } from './BoardWizardDialog';
 import { CommandPalette, type Command } from './CommandPalette';
 import { DetailPanel } from './detail/DetailPanel';
 import { DevicePicker } from './DevicePicker';
-import { ErrorBar } from './ErrorBar';
+import { ErrorDialog } from './ErrorDialog';
 import { FilesPage } from './pages/FilesPage';
 import { LibraryPage } from './pages/LibraryPage';
 import { LogsPage } from './pages/LogsPage';
@@ -16,20 +17,23 @@ import { Rail } from './Rail';
 import { WorkflowRuns } from './WorkflowRuns';
 import { Secondary } from './Secondary';
 import {
+  clearConnectionFailures,
   useActivity,
   useBroker,
   useCards,
   useConnections,
+  useErrorExit,
   useLayout,
   usePermissions,
   useRuntime,
   useTagStream,
 } from './data';
-import { describeError, runtimeText } from './format';
+import { runtimeText } from './format';
 import { downloadFile, uploadFile, type FileTransferHost } from './files';
 import { slotKey } from './layout-utils';
 import { secondaryGroupsFor } from './nav';
-import { currentBoard, sessionsOfBoard } from './board-scope';
+import { boardOfConnection, currentBoard, sessionsOfBoard } from './board-scope';
+import { envelopeOf } from './error-envelope';
 import { applyTheme, readStoredTheme, readXtermTheme, type XtermTheme } from './theme';
 import {
   interpolate,
@@ -163,7 +167,6 @@ export function Shell(): JSX.Element {
   const [locale, setLocale] = useState<Locale>(readStoredLocale);
   const [cardTheme, setCardTheme] = useState(theme);
   const [page, setPage] = useState<PageId>('workbench');
-  const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<DetailTarget>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -174,7 +177,6 @@ export function Shell(): JSX.Element {
   const [detailWidth, setDetailWidth] = useState(readStoredDetailWidth);
   const [pinnedCardIds, setPinnedCardIds] = useState<string[]>(readStoredPins);
 
-  const reportError = useCallback((message: string) => setError(message), []);
   // The shell owns the provider for the locale, so it picks the pair itself
   // rather than reading it back from the context it just supplied.
   const t = useCallback(
@@ -183,6 +185,19 @@ export function Shell(): JSX.Element {
     [locale],
   );
   const { activity, log } = useActivity();
+  /**
+   * **The one exit** ✓ (the design record §7 ✓).
+   *
+   * → Every failure comes out of here ✓ — the ones the hooks hand over ✓
+   *   and the ones the **host pushes** over `IPC.errorReport` ✓ → one pop-up
+   *   serves both ✓ → and the merge rule therefore applies to both ✓
+   *   (otherwise the same failure would pop up twice ✓ — once from each
+   *   path ✓).
+   * → The **activity log** gets the error level for real ✓ (§8 ✓) → the
+   *   error count on the log page stops being always zero ✓.
+   */
+  const exit = useErrorExit(log);
+  const reportError = exit.report;
   const { connections, refresh: refreshConnections } = useConnections(reportError);
   const runtime = useRuntime();
   const { cards, refresh: refreshCards } = useCards(reportError);
@@ -212,6 +227,31 @@ export function Shell(): JSX.Element {
     refreshCards();
     refreshLayout();
   }, [runtimeProfileId, refreshCards, refreshLayout]);
+
+  /**
+   * **A link that opened again clears the failures of that kind** ✓.
+   *
+   * → The design record §7.2 ✓: a merge key pops up **once per session** ✓
+   *   — "until an operation of that kind succeeded once" ✓ → and for a
+   *   dropped link the success is **the link opening again** ✓ — not a
+   *   command that happened to run ✓.
+   * → So the moment the runtime **runs** ✓ (the board is connected ✓ and it
+   *   is being sampled ✓) the connection failures of that board may show
+   *   again ✓.
+   * → It fires on the **transition** ✓ — a runtime that keeps running would
+   *   clear the memory again and again ✓ → and a link that keeps dropping
+   *   would put the pop-up in front of the user every second ✗.
+   */
+  const runtimeBoard =
+    runtimeProfileId === null ? null : boardOfConnection(connections, runtimeProfileId);
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    const running = runtime.state === 'running';
+    if (running && !wasRunning.current) {
+      clearConnectionFailures(exit.succeed, runtimeBoard, runtimeProfileId);
+    }
+    wasRunning.current = running;
+  }, [exit.succeed, runtime.state, runtimeBoard, runtimeProfileId]);
 
   // Theme is a document-level attribute; xterm needs concrete colours, so it
   // is re-read from the CSS variables after the styles have been applied.
@@ -326,11 +366,13 @@ export function Shell(): JSX.Element {
           log('info', t(strings.switchedBoard, { board: deviceKey }));
         })
         .catch((cause: unknown) => {
-          setError(cause instanceof Error ? cause.message : String(cause));
+          // → **The one exit** ✓ — a failed switch is a failure the person
+          //   has to see ✓ (never a silent switch to another board ✗).
+          reportError(envelopeOf(cause));
         })
         .finally(() => setSelecting(false));
     },
-    [log, refreshCards, refreshConnections, refreshLayout, t],
+    [log, refreshCards, refreshConnections, refreshLayout, reportError, t],
   );
 
   const deleteDevice = useCallback(
@@ -342,12 +384,11 @@ export function Shell(): JSX.Element {
         refreshLayout();
         log('info', t(strings.deletedBoard, { board: deviceKey }));
       } catch (cause: unknown) {
-        const message = cause instanceof Error ? cause.message : String(cause);
-        setError(message);
+        reportError(envelopeOf(cause));
         throw cause;
       }
     },
-    [log, refreshCards, refreshConnections, refreshLayout, t],
+    [log, refreshCards, refreshConnections, refreshLayout, reportError, t],
   );
 
   // The cards that are **placed** in the main area right now.
@@ -566,8 +607,6 @@ export function Shell(): JSX.Element {
         ) : null}
 
         <main className={`app-main${density === 'compact' ? ' is-compact' : ''}`}>
-          <ErrorBar message={error} onDismiss={() => setError(null)} />
-
           <div className={`app-scroll${page === 'settings' ? ' app-scroll--settings' : ''}`}>
             {page === 'workbench' ? (
               <WorkbenchPage
@@ -613,6 +652,8 @@ export function Shell(): JSX.Element {
                 busy={fileEndpoint.busy}
                 error={fileEndpoint.error}
                 onRetry={fileEndpoint.refresh}
+                // → **The one exit** ✓ (the failures of the file page ✓).
+                onError={reportError}
                 note={transferNote}
                 onPush={(file, remotePath) => {
                   // → **The link the host picked** ✓ (not a terminal session ✓)
@@ -626,7 +667,7 @@ export function Shell(): JSX.Element {
                     })
                     .catch((cause: unknown) => {
                       setTransferNote(null);
-                      setError(describeError(cause, locale));
+                      reportError(envelopeOf(cause));
                     });
                 }}
                 onPull={(connectionId, remotePath) => {
@@ -640,7 +681,7 @@ export function Shell(): JSX.Element {
                     })
                     .catch((cause: unknown) => {
                       setTransferNote(null);
-                      setError(describeError(cause, locale));
+                      reportError(envelopeOf(cause));
                     });
                 }}
               />
@@ -715,10 +756,12 @@ export function Shell(): JSX.Element {
             if (navigator.clipboard?.writeText) {
               void navigator.clipboard.writeText(text).then(
                 () => log('info', t(strings.diagnosticsCopied)),
-                () => setError(t(strings.clipboardFailed)),
+                // → The clipboard is the interface's own failure ✓ — it goes
+                //   through the one exit as well ✓ (the fact is recorded ✓).
+                () => reportError(envelopeOf(new Error(t(strings.clipboardFailed)))),
               );
             } else {
-              setError(t(strings.clipboardFailed));
+              reportError(envelopeOf(new Error(t(strings.clipboardFailed))));
             }
           }}
         />
@@ -726,14 +769,38 @@ export function Shell(): JSX.Element {
 
       {wizardOpen ? (
         <BoardWizardDialog
-          run={(input) => window.cockpit.wizardRun(input)}
+          run={(input) =>
+            window.cockpit.wizardRun(input).then((outcome) => {
+              // → The wizard has its **own** kinds ✓ and its own wording ✓
+              //   → the kind goes through the one table ✓ and the failure
+              //   comes out of the one exit ✓ (the code is what the agent
+              //   gets ✓).
+              if (!outcome.ok && outcome.kind !== 'ok') {
+                reportError(
+                  wizardFailureEnvelope(outcome.kind, outcome.message, outcome.code),
+                );
+              }
+              return outcome;
+            })
+          }
           detect={() => window.cockpit.boardDetect()}
+          // → **The one exit** ✓ (the failure of the detection ✓).
+          onError={reportError}
           onInstalled={() => {
             refreshConnections();
             refreshCards();
             log('info', t(strings.wizardInstalled));
           }}
           onClose={closeWizard}
+        />
+      ) : null}
+
+      {/* **The one exit** ✓ — every failure comes out of here ✓. */}
+      {exit.envelope !== null ? (
+        <ErrorDialog
+          envelope={exit.envelope}
+          onClose={exit.close}
+          onSuppress={exit.suppress}
         />
       ) : null}
 

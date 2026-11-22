@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCardWiring } from '../../../src/main/cards/wiring';
 import type { CardPermissions } from '../../../src/main/cards/permissions';
+import type { AppErrorPayload } from '../../../src/shared/errors';
 
 /**
  * The **wiring** of the card host.
@@ -319,6 +320,63 @@ describe('the card wiring · the cells of the work area follow the connection', 
       wiring.list();
 
       expect(wiring.layoutGet().units[0]?.connectionId).toBeNull();    } finally {
+      fx.cleanup();
+    }
+  });
+});
+
+/**
+ * **The failure of a card that does not come back as an IPC failure** ✓.
+ *
+ * → A host call that threw is answered to the card as `{ok:false, reason}` ✓
+ *   → that answer is a **successful invoke** ✓ → the renderer never sees it
+ *   ✗ → without the hook nobody would know that the call broke ✗.
+ * → The wiring is the place where the hook of the main process arrives ✓ →
+ *   the wiring has to **pass it on** ✓ (a hook that stops here would be a
+ *   hole in the plumbing ✗ — and a hole that nobody sees ✗).
+ */
+describe('the card wiring · the failure of a card reaches the one place that shows it', () => {
+  it('the hook of the wiring arrives at the session — the answer of the card does not change', async () => {
+    const fx = fixture();
+    try {
+      const seen: AppErrorPayload[] = [];
+      const wiring = createCardWiring({
+        roots: [{ dir: fx.roots, kind: 'user' }],
+        // → **The read side of the host throws** ✓ (the tag store is gone ✓)
+        runtime: {
+          readings: () => {
+            throw new Error('the tag store is not there');
+          },
+          subscribe: () => () => undefined,
+        },
+        broadcast: () => undefined,
+        currentConnectionId: () => 'board-a',
+        permsFor: () => PERMS,
+        storageDir: fx.storageDir,
+        layoutFile: join(fx.base, 'layout.json'),
+        onError: (p) => seen.push(p),
+      });
+      wiring.refresh();
+      const first = wiring.list()[0];
+      expect(first).toBeDefined();
+      wiring.sessions.open(first!.instanceId, 'cpu-usage', 'board-a');
+
+      const res = await wiring.handleRequest({
+        instanceId: first!.instanceId,
+        id: 'r1',
+        method: 'tags.get',
+        args: { name: 'cpu.usage' },
+      });
+
+      // → **The shape the card sees does not change** ✓ (contract §7.7 ✓)
+      expect(res).toMatchObject({ ok: false, reason: 'the tag store is not there' });
+      // → And behind it the failure went to the one place that shows it ✓
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({
+        code: 'UNCLASSIFIED',
+        scope: { cardId: 'cpu-usage' },
+      });
+    } finally {
       fx.cleanup();
     }
   });

@@ -1,6 +1,6 @@
 import type { ConnectionInfo } from '../../shared/ipc-contract';
 import type { RuntimeStatus } from '../../shared/runtime-status';
-import { pick, type Locale, type Localised } from './i18n';
+import type { Localised } from './i18n';
 
 /**
  * The shell's wording helpers.
@@ -101,13 +101,13 @@ export function capabilitiesText(info: ConnectionInfo | undefined): string {
     .join(' · ');
 }
 
-/** Turn an unknown rejection into a sentence a engineer can act on. */
-export function describeError(cause: unknown, locale: Locale): string {
-  if (cause instanceof Error) return cause.message;
-  if (typeof cause === 'string') return cause;
-  try {
-    return JSON.stringify(cause);
-  } catch {
-    return pick(strings.unknownError, locale);
-  }
-}
+/**
+ * Turn an unknown rejection into a sentence a engineer can act on.
+ *
+ * → **It is gone** ✓ (2026-11-23 ✓): the failures do not travel as a
+ *   sentence any more ✓ → they travel as an **envelope** ✓
+ *   (`src/shared/errors.ts` ✓) → the pop-up shows the code ✓ and the wording
+ *   of the code ✓ (`error-text.ts` ✓) → a sentence without a code is not
+ *   enough for the agent ✓ and it is not enough for the person either ✓.
+ * → The envelope is built in `error-envelope.ts` ✓ (`envelopeOf` ✓).
+ */

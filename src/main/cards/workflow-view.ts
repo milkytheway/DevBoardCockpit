@@ -1,3 +1,4 @@
+import { AppError } from '../../shared/errors';
 import type { WorkflowRunStatus } from '../workflows/service';
 
 /**
@@ -90,16 +91,27 @@ export function projectRunStatus(status: WorkflowRunStatus): CardWorkflowStatus 
 /**
  * A host-side exception → a **closed reason code** on the card side ✓.
  *
- * → **Match on the error text** ✗? No ✓ — match on a **stable substring** ✓
- *   (those messages are written by the host itself ✓; when the wording
- *   changes this has to change with it ✓ — better an explicit pitfall ✓ than
- *   leaking a path to the card ✓).
+ * → **The code decides** ✓ — **not the wording** ✓.
+ *   → Before this version the classification **read the message** ✗
+ *     (`'no such workflow pack'` ✓ · `'is running'` ✓ …) → that is exactly
+ *     the "guessing by prose" the design record takes away ✓ (§2·the
+ *     anti-goal ✓) → the host may reword its messages any time ✓ → the
+ *     card keeps its branch ✓.
+ *   → A value that is **not** an `AppError` carries no code ✓ → `failed` ✓
+ *     (the card may not guess either ✓).
  */
 export function workflowReasonOf(err: unknown): CardWorkflowReason {
-  const message = err instanceof Error ? err.message : String(err);
-  if (message.includes('not authorized')) return 'denied';
-  if (message.includes('no such workflow pack')) return 'not_found';
-  if (message.includes('is running')) return 'busy';
-  if (message.includes('parameter') || message.includes('invalid_params')) return 'invalid_params';
-  return 'failed';
+  if (!(err instanceof AppError)) return 'failed';
+  switch (err.code) {
+    case 'not_found':
+      return 'not_found';
+    case 'denied':
+      return 'denied';
+    case 'CONN_BUSY':
+      return 'busy';
+    case 'IPC_INVALID_PAYLOAD':
+      return 'invalid_params';
+    default:
+      return 'failed';
+  }
 }

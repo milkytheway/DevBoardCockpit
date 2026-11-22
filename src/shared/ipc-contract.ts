@@ -6,7 +6,7 @@
  * a silent failure at runtime.
  */
 
-import type { AppErrorPayload } from './errors';
+import type { AppErrorPayload, ErrorCode } from './errors';
 import type { TagReading } from './tag-reading';
 import type { RuntimeStatus } from './runtime-status';
 import type { LayoutState } from './layout';
@@ -167,7 +167,37 @@ export const IPC = {
    *   my board" ✓ (the automatic repair never overwrites ✓).
    */
   boardApply: 'board:apply',
+
+  /**
+   * main → renderer: an error envelope.
+   *
+   * → **The failures that do not come back as an IPC failure need a way
+   *   out** ✓ — a workflow step that failed ✓ · a card whose host call
+   *   threw ✓ · a terminal whose link dropped ✓. Without this channel those
+   *   are the only failures that never reach the one place the failures are
+   *   shown ✓.
+   * → It carries the **same envelope** as the failed invoke ✓ (the code ✓ ·
+   *   the message ✓ · the detail ✓ · the scope ✓) → one pop-up serves both
+   *   paths ✓.
+   */
+  errorReport: 'error:report',
 } as const;
+
+/**
+ * One step of a workflow run as the host sees it.
+ *
+ * → **Only the facts** ✓ (the step id ✓ · the kind ✓ · whether it worked
+ *   ✓ · whether it was verified ✓ · the reason it did not ✓) → the paths,
+ *   the output values, the role (which machine ✓) and the details stay
+ *   with the host and the agent ✓ (contract `spec/05` §8·B·B5 ✓).
+ */
+export interface HostWorkflowStage {
+  stepId: string;
+  kind: string;
+  ok: boolean;
+  verified: boolean;
+  reason?: string;
+}
 
 /**
  * One workflow run as the host sees it (the host is trusted — it sees the
@@ -188,6 +218,16 @@ export interface HostWorkflowRun {
   startedAt: number;
   /** The produced slots */
   outputs: Record<string, string>;
+  /**
+   * **The reason of the failure** ✓ (`null` while the run has not failed ✓).
+   *
+   * → Without it a failed run was **nowhere** in the interface ✓ (the plan:
+   *   "a failed workflow is not shown at all in the interface" ✓) → the
+   *   interface could not say *why* it stopped ✓.
+   */
+  reason: string | null;
+  /** The timeline (how far it got) ✓ */
+  stages: HostWorkflowStage[];
 }
 
 /**
@@ -231,6 +271,14 @@ export interface WizardRunResult {
   installedDir?: string;
   /** The id of this board (only present on success) */
   boardId?: string;
+  /**
+   * **The code of the failure** ✓ (only on a failure ✓).
+   *
+   * → The wizard **returns** its outcome ✓ → the invoke does not fail ✓ →
+   *   without this the failure would never reach the log ✗ and the pop-up
+   *   would show the kind (four coarse shapes ✓) instead of the code ✓.
+   */
+  code?: ErrorCode;
 }
 
 /** Who may execute an operation (card / agent) */
@@ -502,6 +550,17 @@ export interface CockpitApi {
    */
   onCardEvent(cb: (instanceId: string, payload: unknown) => void): () => void;
   /**
+   * Listens for the failures that do not come back as an IPC failure.
+   *
+   * → A workflow step that failed ✓ · a card whose host call threw ✓ · a
+   *   terminal whose link dropped ✓.
+   * → The envelope is the same one a failed invoke carries ✓ → the shell
+   *   shows both in the same pop-up ✓.
+   *
+   * @returns The unsubscribe function.
+   */
+  onError(cb: (payload: AppErrorPayload) => void): () => void;
+  /**
    * Listens for "the installed cards changed" (hot plug).
    *
    * @returns The unsubscribe function.
@@ -519,6 +578,18 @@ export interface CockpitApi {
    * fails or transfers a different file (a data safety problem).
    */
   getPathForFile(file: File): string;
+  /**
+   * The payload of the failure whose message is the given one.
+   *
+   * → **The context bridge rebuilds a thrown error** ✓ → only `message` and
+   *   `stack` survive ✓ → the code of a failure would be lost at the
+   *   boundary ✗ (measured on Electron 34.5.8 ✓) → so the preload keeps the
+   *   payload ✓ and the renderer reads it back by the message of the
+   *   rejection ✓ (the one thing the bridge does carry ✓).
+   * → `undefined` when this machine has no such failure ✓ (a failure of the
+   *   renderer itself ✓ · a failure of another message ✓).
+   */
+  failureFor(message: string): AppErrorPayload | undefined;
 }
 
 /** One usable connection: a summary of the profile plus its capability bits */
