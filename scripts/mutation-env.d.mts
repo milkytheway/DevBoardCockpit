@@ -15,8 +15,9 @@ export declare function ranTheSuite(out: string): boolean;
 export declare function envProblemSentence(out: string): string;
 
 /**
- * Does the output say that the suite did not run? A run without a `Tests`
- * summary never got to its verdict; a run with one ran, and no sentence of
- * its output can say otherwise.
+ * Does the output say that the suite did not run? A **test run** is judged
+ * by its `Tests` summary; a command that is not a test run (a build) has no
+ * summary, and there the known sentences decide, with the lines of an
+ * assertion left out.
  */
-export declare function isEnvProblem(out: string): boolean;
+export declare function isEnvProblem(out: string, isTestRun?: boolean): boolean;

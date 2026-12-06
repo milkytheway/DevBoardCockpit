@@ -4472,7 +4472,7 @@ for (const m of selected) {
   if (result.rc === 0) {
     console.log(`✗ ${m.name}: the tests are **still all green** after the break — this test is a sham`);
     fail += 1;
-  } else if (isEnvProblem(result.out)) {
+  } else if (isEnvProblem(result.out, m.check[0] === 'npx' && m.check[1] === 'vitest')) {
     const why = envProblemSentence(result.out);
     console.log(`⚠ ${m.name}: **the suite did not run** (no "Tests" summary — an environment problem, not a failed guard)`);
     if (why !== '') console.log(`    the output says: ${why}`);

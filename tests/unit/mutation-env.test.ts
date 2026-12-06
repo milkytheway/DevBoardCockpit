@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { isEnvProblem } from '../../scripts/mutation-env.mjs';
-
 /**
  * **"The suite did not run" is not "a test turned red"** — the mutation
  * runner has to tell the two apart (`scripts/mutation-env.mjs`).
@@ -100,5 +99,26 @@ describe('isEnvProblem', () => {
 
   it('a green run is not one', () => {
     expect(isEnvProblem(' Test Files  1 passed (1)\n      Tests  6 passed (6)')).toBe(false);
+  });
+
+  // ── A check that is not a test run (the build of M7, for example) has no
+  //    "Tests" summary — there the sentences decide, as before ──
+
+  /** A build that failed for the reason the guard expects (the self-check of the artefact) */
+  const BUILD_FAILED_AS_EXPECTED = [
+    '> devboard-cockpit@0.2.0 build',
+    '✗ the build artefact self-check failed (preload = index.mjs, a sandbox preload has to be CommonJS)',
+    'ERROR: "build" exited with a non-zero code',
+  ].join('\n');
+
+  it('a command that is not a test run is judged by its sentences: a self-check failure is not an environment problem', () => {
+    expect(isEnvProblem(BUILD_FAILED_AS_EXPECTED, false)).toBe(false);
+  });
+
+  it('a command that is not a test run still recognises the known kinds of "did not run"', () => {
+    expect(
+      isEnvProblem('Error: C:\\repo\\node_modules\\p\\build\\Release\\p.node is not a valid Win32 application.', false),
+    ).toBe(true);
+    expect(isEnvProblem(NOT_LOADED, false)).toBe(true);
   });
 });

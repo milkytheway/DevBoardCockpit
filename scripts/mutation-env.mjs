@@ -44,6 +44,14 @@ const ESC = String.fromCharCode(27);
 const COLOUR = new RegExp(`${ESC}\\[[0-9;]*m`, 'g');
 
 /**
+ * A line that belongs to an assertion: its message, or a line of the diff it
+ * prints (`+` / `-` in front of it). A command that is not a test run has no
+ * summary, and there the sentences are still read — with these lines left
+ * out, because they quote the product.
+ */
+const OF_AN_ASSERTION = /^\s*(?:[+-]\s?|AssertionError:)/;
+
+/**
  * The summary of a run that executed tests (`Tests  1 failed | 5 passed (6)`,
  * `Tests  6 passed (6)`). A run that never got there has no numbers after
  * the word — "Tests  no tests" included.
@@ -81,14 +89,25 @@ export function envProblemSentence(out) {
 /**
  * Does the output say that the suite did not run?
  *
- * A run whose summary is missing never got to its verdict (it crashed, it
- * found no test files, a module did not load) — that is an environment
- * problem, whatever its sentences say. A run with a summary ran, and no
- * sentence of its output can say otherwise.
+ * A **test run** is judged by its summary: one with a `Tests` line ran, and
+ * no sentence of its output can say otherwise; one without the line never
+ * got to its verdict (it crashed, it found no test files, a module did not
+ * load) — an environment problem, whatever its sentences say.
+ *
+ * A command that is **not a test run** (a build, for example — M7 runs one)
+ * has no summary to read. There the sentences decide, with the lines of an
+ * assertion left out: they quote the product, and that says nothing about
+ * the run.
  *
  * @param {string} out the whole output of the run (stdout and stderr)
+ * @param {boolean} isTestRun whether the command runs vitest
  * @returns {boolean}
  */
-export function isEnvProblem(out) {
-  return !ranTheSuite(out);
+export function isEnvProblem(out, isTestRun = true) {
+  if (isTestRun) return !ranTheSuite(out);
+  const lines = out
+    .replace(COLOUR, '')
+    .split(/\r?\n/)
+    .filter((line) => !OF_AN_ASSERTION.test(line));
+  return ENV_PROBLEM.some((re) => re.test(lines.join('\n')));
 }
