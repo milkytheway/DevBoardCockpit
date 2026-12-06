@@ -3499,10 +3499,13 @@ const MUTATIONS = [
       ),
   },
   {
+    // → Re-pointed on 2026-12-06 ✓: the sidebar model was judged with a given
+    //   map of opening times ✗ — nothing judged the recording itself, and
+    //   this mutation stayed green ✓ → the hook has its own test now ✓.
     name: 'M315 the shell records **when a session was first seen** (✓ D6 ✓ — without it the time hint falls back to the hex id ✗)',
     file: 'src/renderer/shell/data.ts',
-    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-nav.test.ts'],
-    expect: 'opening time, not the hex id',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-session-opened-at.test.tsx'],
+    expect: 'records the moment a session is first seen',
     apply: (s) =>
       replace(
         s,
