@@ -28,6 +28,10 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// → **"The suite did not run" is told apart from "a test turned red" there**
+//   (it is a pure function ✓ → it has its own unit test ✓; an assertion that
+//   quotes the product does not count — found on 2026-12-06 with M55).
+import { isEnvProblem } from './mutation-env.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -4142,19 +4146,9 @@ let envProblems = 0;
  * **exactly opposite** conclusion: "these regression tests are props". And if
  * a guard really has failed, it can be read as an environment problem just as
  * easily. **Both directions deceive.**
+ *
+ * The criterion itself is `isEnvProblem` (`./mutation-env.mjs` ✓).
  */
-const ENV_PROBLEM = [
-  /Tests\s+no tests/i,
-  /No test files found/i,
-  /Failed to load/i,
-  /is not a valid Win32 application/i,
-  /Cannot find (module|package)/i,
-  /Failed to resolve import/i,
-];
-
-function isEnvProblem(out) {
-  return ENV_PROBLEM.some((re) => re.test(out));
-}
 
 /**
  * **The file that still has to be restored**.
