@@ -360,8 +360,11 @@ export function createCardWiring(deps: CardWiringDeps): CardWiring {
     handleRequest: (req) => sessions.handle(req),
     // ── The layout = **which cards are placed in the main area** ──
     //
-    // v3: one layout, no views. **The main area is empty by default** — the user clicks a card in the card library
-    // of the second level on the left to place it (only the placed cards are in `units`).
+    // v3: one layout, no views. Only the placed cards are in `units`; a card is
+    // placed by clicking it in the card library of the second level on the left.
+    // (The main area used to be empty by default. Since 2026-12-06 the reading
+    // cards the board provides are laid out once, when the layout file is first
+    // written — `layoutSeedIfAbsent`; from then on the layout is the person's.)
     //
     // → Only two jobs are left for the host:
     //   ① read it (the v1/v2 files are still readable ✓ in `normalizeLayout`)

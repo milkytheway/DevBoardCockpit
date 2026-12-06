@@ -31,10 +31,12 @@ import {
  *
  * v3: one layout, no views:
  *
- * The main area is empty by default, and you place a card by clicking it in
- * the card directory. The old files can still be read (v1 is used directly;
- * v2 takes the one of the **"current view"** — **the layout of the other views
- * is lost**, because the "view" has left the stage).
+ * A card is placed by clicking it in the card directory. The main area lays
+ * itself out once — the reading cards the board provides, the first time a
+ * layout file is written; a file that exists is never seeded again. The old
+ * files can still be read (v1 is used directly; v2 takes the one of the
+ * **"current view"** — **the layout of the other views is lost**, because the
+ * "view" has left the stage).
  *
  * Why writing it has to survive a broken file:
  *
