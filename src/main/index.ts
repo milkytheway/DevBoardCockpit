@@ -6,6 +6,7 @@ import {
   IPC,
   parseCardCspViolation,
   type CardRequest,
+  type ConnectionsChangeReason,
   type IpcChannel,
   type IpcResult,
   type PermissionActor,
@@ -44,7 +45,7 @@ import { adbResolutionDetail } from './util/adb-locate';
 import { TerminalManager } from './terminal/manager';
 import { TagRuntime, pickCandidates, startWithRetry } from './tags/runtime';
 import { listPacksIn, matchPack } from './tags/binding';
-import { applyValues, prepareProfile, placeholderOf } from './board/prepare';
+import { prepareProfile, placeholderOf } from './board/prepare';
 import { removeUserBoard } from './board/remove';
 import { hostPortProbe, listHostPorts } from './board/ports';
 import { readSshRecords } from './board/ssh-records';
@@ -56,7 +57,8 @@ import {
   readBoardIPv4,
   readBoardModel,
 } from './board/detect';
-import { persistProfile } from './board/persist';
+import { applyBoardValuesToProfiles } from './board/apply';
+import { persistProfile, removeLeftoverFakeProfiles } from './board/persist';
 import { parseBoardValues } from '../shared/board-setup';
 import { createCardWiring } from './cards/wiring';
 import { runWizardForHost } from './wizard/wiring';
@@ -301,6 +303,11 @@ async function createConnectionFor(
     // → **Does the address still answer?** ✓ → a stored address that does
     //   not answer is detected again ✓ (the freeze is broken ✓).
     probeAddress: tcpAddressProbe,
+    // → **The repair is a mutation of the connection list** ✓ → the renderer
+    //   hears about it ✓ (it happens **before the renderer listens** at
+    //   start-up ✓ — the shell's own re-fetch when the runtime's profile
+    //   changes covers that race ✓).
+    onPersisted: () => notifyConnectionsChanged('auto-repair'),
     log: (message) => console.log(message),
   });
   return createConnection(prepared, log, { adbResolution, hostKeys });
@@ -367,6 +374,22 @@ function broadcast(channel: string, ...args: unknown[]): void {
   for (const win of BrowserWindow.getAllWindows()) {
     win.webContents.send(channel, ...args);
   }
+}
+
+/**
+ * **The set of connections changed** → the renderer reads the list again.
+ *
+ * → **One function, every mutation point calls it** ✓ (finding N1 ✓): the
+ *   automatic repair ✓ · the settings save ✓ · the deletion ✓ · the wizard ✓
+ *   · the runtime's start or switch ✓ — a change that nobody announces is a
+ *   change the interface never shows ✗ (the board picker said "not connected" for
+ *   87 s while the board was already sampling ✗ — measured on the real
+ *   board, 2026-12-05 ✓).
+ * → The event carries only the **reason** ✓ — the facts travel through
+ *   `connections:list` ✓ (one shape, no second copy of `ConnectionInfo` ✓).
+ */
+function notifyConnectionsChanged(reason: ConnectionsChangeReason): void {
+  broadcast(IPC.connectionsChanged, reason);
 }
 
 /**
@@ -1052,6 +1075,12 @@ handle(IPC.wizardRun, async (input) => {
       at: Date.now(),
       detail: { source: 'generic', kind: result.kind },
     });
+  } else {
+    // → **An installed board is a mutation of the connection list** ✓ (the
+    //   wizard writes its own profile ✓) → the renderer hears about it ✓
+    //   (finding N1 ✓ — the walkthrough only saw the list refresh because the
+    //   wizard happened to trigger it ✓).
+    notifyConnectionsChanged('wizard');
   }
   return result;
 });
@@ -1137,7 +1166,16 @@ async function startTagRuntime(): Promise<void> {
     // No connection with a board pack: the panels will show 'no connection with a board pack'
     return;
   }
+  // → **Which connection the runtime is on** is part of the connection list ✓
+  //   (`current` ✓) → when the start changes it, the event goes out ✓
+  //   (finding N1 ✓ — a board that connects during the retry backoff used to
+  //   stay invisible to the picker ✗).
+  const beforeProfileId = runtime.status.profileId ?? null;
   await startWithRetry(runtime, candidates);
+  const afterProfileId = runtime.status.profileId ?? null;
+  if (afterProfileId !== null && afterProfileId !== beforeProfileId) {
+    notifyConnectionsChanged('runtime');
+  }
   // Rescan the cards once after connecting (or after the tries are over) ✓
   // (fixed 2026-11-19 ✓)
   //
@@ -1264,19 +1302,20 @@ handle(IPC.boardDetect, async () => {
  *   automatic repair never overwrites ✓).
  * → **Only the connections of that board pack** ✓ (the values belong to one
  *   board ✓ — the guest machine keeps its own address ✓).
+ * → **The fake board is not written** ✓ (AGENTS.md §8 ✓ — the loop used to
+ *   carry it too ✗ and its profile landed on disk with the real board's
+ *   address ✗, found on 2026-12-05 ✓) → the rules live in
+ *   `board/apply.ts` ✓ so they can be unit tested ✓.
+ * → **A save announces itself** ✓ (`connections:changed` ✓ — finding N1 ✓).
  */
 handle(IPC.boardApply, async (raw) => {
   const values = parseBoardValues(raw);
-  const written: string[] = [];
-  const kept: string[] = [];
-  for (const profile of listProfiles()) {
-    if (profile.board_pack !== values.boardPack) continue;
-    const updated = applyValues(profile, values);
-    const result = persistProfile(updated, userProfilesDir(), { overwrite: true });
-    (result.written ? written : kept).push(profile.id);
-  }
-  console.log(`[board] the confirmed values were written: ${written.join(', ') || '(none)'}`);
-  return { written, kept };
+  const result = applyBoardValuesToProfiles(listProfiles(), values, {
+    persist: (profile) => persistProfile(profile, userProfilesDir(), { overwrite: true }),
+    onChange: () => notifyConnectionsChanged('settings'),
+  });
+  console.log(`[board] the confirmed values were written: ${result.written.join(', ') || '(none)'}`);
+  return result;
 });
 
 // ── File transfer ───────────────────────────────────────────────
@@ -1331,6 +1370,9 @@ handle(IPC.devicesDelete, (deviceKey) => {
     runtime.stop();
     cards.layoutRebind(currentBefore, null);
   }
+  // → **A removal is a mutation of the connection list** ✓ → the renderer
+  //   hears about it ✓ (finding N1 ✓).
+  notifyConnectionsChanged('delete');
   console.log(`[board] removed ${key}: ${result.removedProfiles.join(', ')}`);
   return result;
 });
@@ -1366,7 +1408,12 @@ handle(IPC.devicesSelect, async (deviceKey) => {
   // → **The cells of the work area follow the board** ✓ (without it the
   //   cards disappear from the main area ✓ — found on 2026-11-21 ✓).
   const after = runtime.status.profileId ?? null;
-  if (before !== after) cards.layoutRebind(before, after);
+  if (before !== after) {
+    cards.layoutRebind(before, after);
+    // → **Which connection is current changed** ✓ — a mutation point ✓ → the
+    //   event goes out ✓ (the picker marks the new board as the current one ✓).
+    notifyConnectionsChanged('runtime');
+  }
 });
 
 handle(IPC.filesEndpoint, async () => {
@@ -1459,6 +1506,13 @@ function createWindow(): BrowserWindow {
 app.whenReady().then(async () => {
   // No File/Edit/View… strip under the title bar: the shell is the menu.
   Menu.setApplicationMenu(null);
+
+  // → **The fake board's profile is never on disk** ✓ (AGENTS.md §8 ✓) → a
+  //   leftover (`profiles/targets/fake-board.json` — the settings save once
+  //   wrote it ✗, found on 2026-12-05 ✓) is removed here ✓, before the
+  //   renderer reads the list ✓ — with `COCKPIT_FAKE=off` the loader would
+  //   otherwise still list the synthetic board ✗.
+  removeLeftoverFakeProfiles(userProfilesDir());
 
   // The `cockpit://` handler (cards + shell)
   protocol.handle('cockpit', (request) => cards.protocol(request));

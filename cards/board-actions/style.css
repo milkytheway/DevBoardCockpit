@@ -102,6 +102,12 @@ body {
   background: var(--cockpit-bg);
 }
 
+/* Nobody has read the board yet: no aria-checked → a dashed track, so the
+   switch does not look 「关」 while its text says "—". */
+.ops__switch:not([aria-checked]) .ops__track {
+  border-style: dashed;
+}
+
 .ops__switch[disabled] { opacity: 0.5; cursor: default; }
 
 .ops__range {

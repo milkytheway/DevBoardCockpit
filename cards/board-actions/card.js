@@ -15,7 +15,13 @@ const govTextEl = document.getElementById('gov-text');
 const govApplyEl = document.getElementById('gov-apply');
 const govNoteEl = document.getElementById('gov-note');
 
-let ledOn = false;
+// null = nobody has read the LED yet and no write was verified by readback.
+// Until then the switch may not claim 「关」: the interface reports the
+// board's real state, not the state the application believes it set.
+// (No brightness tag is subscribed: the contract cannot declare a read
+// "optional", so a tag only some packs provide would degrade the card on
+// the packs that lack it — the shipped rk3588-atk pack has none.)
+let ledOn = null;
 let blTouched = false;
 
 const REASON_TEXT = {
@@ -41,8 +47,14 @@ function reasonText(reason) {
 }
 
 function renderLed() {
-  if (ledTextEl) ledTextEl.textContent = ledOn ? '开' : '关';
-  if (ledEl) ledEl.setAttribute('aria-checked', ledOn ? 'true' : 'false');
+  // While the state is unknown the switch shows "—" and claims nothing:
+  // an ARIA switch has no honest "unknown" value (aria-checked allows
+  // true/false only), so it carries no aria-checked at all.
+  if (ledTextEl) ledTextEl.textContent = ledOn === null ? '—' : ledOn ? '开' : '关';
+  if (ledEl) {
+    if (ledOn === null) ledEl.removeAttribute('aria-checked');
+    else ledEl.setAttribute('aria-checked', ledOn ? 'true' : 'false');
+  }
 }
 
 function resultText(result) {
@@ -58,12 +70,15 @@ async function invoke(action, params) {
 async function toggleLed() {
   if (!ledEl) return;
   ledEl.disabled = true;
-  const next = ledOn ? 0 : 1;
+  const next = ledOn === true ? 0 : 1;
   note(ledNoteEl, '执行中…', null);
   const result = await invoke('led.set', { value: next });
   const done = resultText(result);
   note(ledNoteEl, done.text, done.tone);
-  if (result && result.ok === true) {
+  // Claim a state only when the host verified the write by readback (the
+  // shipped pack reads /sys/class/leds/work/brightness back). A write that
+  // was sent but not confirmed leaves the state unknown.
+  if (result && result.ok === true && result.verified !== false) {
     ledOn = next === 1;
     renderLed();
   }
@@ -92,13 +107,51 @@ async function applyGovernor() {
   govApplyEl.disabled = false;
 }
 
+/**
+ * The value the runtime already holds (contract spec/03 §7.1: `subscribe`
+ * delivers only the **later** values).
+ *
+ * → Measured on 2026-12-06: the brightness of the backlight is sampled every
+ *   30 s → a card placed between two samples showed "—" for up to 30 s,
+ *   although the value was there.
+ * → `tags.list()` holds only what was really read (a tag without permission
+ *   and one not sampled yet are simply not in it) → nothing is invented.
+ */
+function readHeld(name, deliver, stopped) {
+  Promise.resolve()
+    .then(() => cockpit.tags.list())
+    .then(
+      (held) => {
+        if (stopped() || !Array.isArray(held)) return;
+        for (const item of held) {
+          if (item && item.tag === name && typeof item.status === 'string') deliver(item);
+        }
+      },
+      () => undefined,
+    );
+}
+
 function subscribeWithRetry(kind, name, cb) {
   let stopped = false;
+  // → **A reading never travels back in time** (the held value may be older
+  //   than a push that arrived first).
+  let newestAt = -Infinity;
+  const deliver = (reading) => {
+    const at = reading && typeof reading.at === 'number' ? reading.at : NaN;
+    if (at === at && at < newestAt) return;
+    if (at === at) newestAt = at;
+    cb(reading);
+  };
   const start = () => {
     if (stopped) return;
-    const call = kind === 'pattern' ? cockpit.tags.subscribePattern(name, cb) : cockpit.tags.subscribe(name, cb);
+    const call = kind === 'pattern' ? cockpit.tags.subscribePattern(name, deliver) : cockpit.tags.subscribe(name, deliver);
     call.then((result) => {
-      if (!result || result.ok === false) setTimeout(start, 150);
+      if (!result || result.ok === false) {
+        setTimeout(start, 150);
+        return;
+      }
+      // A pattern has no single value to read: its tags are sampled every second anyway
+      if (kind !== 'pattern') readHeld(name, deliver, () => stopped);
     }).catch(() => setTimeout(start, 150));
   };
   start();

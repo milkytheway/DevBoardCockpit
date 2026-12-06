@@ -33,6 +33,7 @@
  */
 import { makeError } from '../../shared/errors';
 import type { BoardValues } from '../../shared/board-setup';
+import { isFakeProfileId } from '../hal/fake/profile';
 import type { ConnectionProfile } from '../profiles/schema';
 import {
   isPlaceholderHost,
@@ -46,6 +47,12 @@ import { resolveProfile, type ResolveDeps, type ProfileChange } from './resolve'
 export interface PrepareDeps extends ResolveDeps {
   /** Where the repaired profile is written ✓ */
   userProfilesDir: string;
+  /**
+   * **A repair was written** ✓ — the automatic repair is a mutation point of
+   * the connection list ✓ (finding N1 ✓) → the caller turns this into the
+   * `connections:changed` event ✓ → the interface reads the list again ✓.
+   */
+  onPersisted?: (profileId: string) => void;
   /** The log line ✓ (the changes are worth a line each ✓) */
   log?: (message: string) => void;
 }
@@ -194,6 +201,7 @@ export async function prepareProfile(
       const written = persistProfile(machine.profile, deps.userProfilesDir, { overwrite: true });
       if (written.written) {
         log(`[board] ${profile.id}: the repaired profile was written to ${written.path}`);
+        deps.onPersisted?.(profile.id);
       }
     }
     return machine.profile;
@@ -221,6 +229,7 @@ export async function prepareProfile(
     const written = persistProfile(outcome.profile, deps.userProfilesDir, { overwrite: true });
     if (written.written) {
       log(`[board] ${profile.id}: the repaired profile was written to ${written.path}`);
+      deps.onPersisted?.(profile.id);
     } else {
       log(`[board] ${profile.id}: ${written.reason ?? 'the profile was not written'}`);
     }
@@ -254,6 +263,13 @@ export function applyValues(profile: ConnectionProfile, values: BoardValues): Co
   //   (the host's own shell ✓ · **the guest machine** ✓) → it keeps its own
   //   address ✓ → **the address belongs to the board** ✓.
   if (typeof profile.board_pack !== 'string' || profile.board_pack.length === 0) {
+    return profile;
+  }
+  // → **The fake board is not a board** ✓ — it is synthetic data ✓ → the
+  //   real board's address must never land in its profile ✓ (AGENTS.md §8 ✓:
+  //   its connection profile is never written to disk ✓ — it carried the
+  //   real board's address once ✗, found on 2026-12-05 ✓).
+  if (isFakeProfileId(profile.id)) {
     return profile;
   }
   const options: Record<string, unknown> = { ...profile.options };

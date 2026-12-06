@@ -10,6 +10,10 @@ import type { RoundTripQueue } from '../hal/round-trip-queue';
  * the round-trip queue (contract section 1.2.1) — the scheduler never calls
  * `exec` itself.
  *
+ * The first sample of a group happens when scheduling starts, not one full
+ * period later — a card must not wait a whole interval to show its first
+ * value (the board identity carries the slowest period of all).
+ *
  * ── "Skip this period, do not make it up" ──
  *
  * Contract section 1.2.1: "if the sampling of a poll group misses its
@@ -95,7 +99,16 @@ export class PollScheduler {
   start(): void {
     if (this.running) return;
     this.running = true;
-    for (const group of this.groups.values()) this.arm(group);
+    for (const group of this.groups.values()) {
+      // → **The first sample does not wait a full period** (N10, measured on
+      //   2026-12-05: the board-identity card showed "waiting for the first
+      //   sample" for the first 30 s — its group has `interval_ms: 30000`).
+      //   The first tick goes through the normal `onTick` — the queue and
+      //   the give-way logic stay exactly as they are — and only then the
+      //   periodic timer is armed.
+      this.onTick(group);
+      this.arm(group);
+    }
   }
 
   /** Stop: clear every timer */

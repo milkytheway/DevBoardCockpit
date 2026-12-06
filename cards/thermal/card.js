@@ -11,15 +11,50 @@ const noteEl = document.getElementById('note');
 const readings = new Map();
 let lastGood = null;
 
+/**
+ * The value the runtime already holds (contract spec/03 §7.1: `subscribe`
+ * delivers only the **later** values).
+ *
+ * → Measured on 2026-12-06: the model of the board is sampled every 30 s → a
+ *   card placed between two samples showed "waiting for the first sample" for
+ *   up to 30 s, although the value was there.
+ * → `tags.list()` holds only what was really read (a tag without permission
+ *   and one not sampled yet are simply not in it) → nothing is invented.
+ */
+function readHeld(name, deliver, stopped) {
+  Promise.resolve()
+    .then(() => cockpit.tags.list())
+    .then(
+      (held) => {
+        if (stopped() || !Array.isArray(held)) return;
+        for (const item of held) {
+          if (item && item.tag === name && typeof item.status === 'string') deliver(item);
+        }
+      },
+      () => undefined,
+    );
+}
+
 function subscribeWithRetry(name, cb) {
   let stopped = false;
+  // → **A reading never travels back in time** (the held value may be older
+  //   than a push that arrived first).
+  let newestAt = -Infinity;
+  const deliver = (reading) => {
+    const at = reading && typeof reading.at === 'number' ? reading.at : NaN;
+    if (at === at && at < newestAt) return;
+    if (at === at) newestAt = at;
+    cb(reading);
+  };
   const attempt = () => {
     if (stopped) return;
-    Promise.resolve(cockpit.tags.subscribe(name, cb)).then(
+    Promise.resolve(cockpit.tags.subscribe(name, deliver)).then(
       (result) => {
         if (result && result.ok === false && result.reason === 'not_connected') {
           setTimeout(attempt, 150);
+          return;
         }
+        readHeld(name, deliver, () => stopped);
       },
       () => setTimeout(attempt, 150),
     );

@@ -26,11 +26,21 @@ export function buildMarker(pid: number, atMs: number): string {
 /**
  * Claim the command output that belongs to a marker in the transcript.
  *
- * - The marker appears twice (the board echoes): take what is between the
- *   first occurrence and the second
+ * - The marker appears twice (the board echoes): take what is between **the
+ *   newline after the first occurrence** (Fact S2) and the second occurrence
  * - The marker appears only once (the board does not echo): take everything
  *   after the first occurrence
  * - The marker does not exist: return an empty string
+ *
+ * → **The newline need not be the next character** (measured on 2026-12-06
+ *   ✓ — `fixtures/hal/serial-echo-redraw.bin` ✓): a command line wider than
+ *   the terminal of the board is **redrawn by its line editor** ✓, and the
+ *   redraw arrives between the echoed marker and the newline that ends the
+ *   echoed line ✓. Skipping only an adjacent newline handed that redraw out
+ *   as the start of the reply ✗ (the wizard took it for the model of the
+ *   board ✗ — finding N4 ✓).
+ * → A second occurrence that comes **before** any newline leaves the content
+ *   between the two as it is ✓ (nothing says where the echoed line ends ✓).
  *
  * The trailing newline is removed from the result.
  */
@@ -38,16 +48,22 @@ export function extractMarkerOutput(transcript: string, marker: string): string 
   const first = transcript.indexOf(marker);
   if (first < 0) return '';
 
-  let after = transcript.slice(first + marker.length);
-  // Skip the single newline right after it (the output follows the echo line)
-  if (after.startsWith('\r\n')) after = after.slice(2);
-  else if (after.startsWith('\n')) after = after.slice(1);
-
+  const after = transcript.slice(first + marker.length);
   const second = after.indexOf(marker);
-  const body = second >= 0 ? after.slice(0, second) : after;
+
+  let start = 0;
+  if (second < 0) {
+    // The board does not echo → the single newline right after the marker is not content
+    if (after.startsWith('\r\n')) start = 2;
+    else if (after.startsWith('\n')) start = 1;
+  } else {
+    // The board echoes → the content begins after the newline that ends the echoed line
+    const echoLineEnd = after.indexOf('\n');
+    if (echoLineEnd >= 0 && echoLineEnd < second) start = echoLineEnd + 1;
+  }
 
   // Strip the trailing newline
-  return body.replace(/\r?\n$/, '');
+  return after.slice(start, second < 0 ? undefined : second).replace(/\r?\n$/, '');
 }
 
 /** Strip these markers from the text (used before sending to the user, Fact S3) */

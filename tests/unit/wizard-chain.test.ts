@@ -83,6 +83,23 @@ describe('the wizard · **"no answer" is not "the connection failed"**', () => {
     });
     expect(r.next).toBe('probe-generic');
   });
+
+  it('**a failure of a step on disk talks about the disk** (**not "the board did not speak"** — added 2026-12-06)', () => {
+    // → Measured on 2026-12-05 ✓: the install failed → the failure was
+    //   described as "the board said nothing" ✗ → the person went looking at
+    //   the baud rate ✗ while the directory was the problem ✗. The checks
+    //   have to match the fault ✓.
+    const r = describeWizard({
+      step: 'first-truth',
+      firstTruth: { ok: false, kind: 'disk-failed', detail: 'EACCES: the directory may not be written' },
+    });
+    expect(r.kind).toBe('disk-failed');
+    expect(r.message).toContain('written');
+    expect(r.message).not.toContain('said nothing');
+    expect(r.hints.join(' '), 'the checks of the serial line do not apply here').not.toContain(
+      'baud',
+    );
+  });
 });
 
 describe('the wizard · **the green and red that were found = the table of truths**', () => {

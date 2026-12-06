@@ -33,6 +33,19 @@ export const IPC = {
   filesEndpoint: 'files:endpoint',
   connectionsList: 'connections:list',
   /**
+   * **The set of connections changed** (main → renderer).
+   *
+   * → The list itself is fetched with `connections:list` ✓ — this event only
+   *   says "read it again" ✓ and carries the **reason** ✓ (a small closed
+   *   set ✓ — see `ConnectionsChangeReason` ✓).
+   * → Why it exists: the shell fetched the list once at boot ✗ → the
+   *   automatic repair connected the board within seconds ✓ → the board
+   *   picker said "not connected" for over a minute anyway ✗ (measured on the
+   *   real board, 2026-12-05 ✓) → a change that nobody announces is a change
+   *   the interface never shows ✓.
+   */
+  connectionsChanged: 'connections:changed',
+  /**
    * Switch to a given board (the board picker of the UI — the physical
    * board and the connection are two separate layers).
    *
@@ -233,11 +246,10 @@ export interface HostWorkflowRun {
 /**
  * The result of a finished wizard run — host-only.
  *
- * → kind has four values: they are different failures and the fixes differ
- *   completely — `ok`; `port-unopenable` (the serial port cannot be
- *   opened); `no-reply` (the board said nothing); `connection-dead` (not a
- *   single number came out — that means the connection never came up at
- *   all).
+ * → Every kind is a different fault and the fixes differ completely —
+ *   `ok`; `port-unopenable` (the serial port cannot be opened);
+ *   `no-reply` (the board said nothing); `connection-dead` (not a single
+ *   number came out — that means the connection never came up at all).
  * → "The board said nothing" and "cannot connect" are two different things
  *   and must not be merged in the wording.
  */
@@ -258,7 +270,16 @@ export interface WizardRunResult {
      *   port cannot be opened" for an ADB failure is a lie ✓ (found on
      *   2026-11-22 ✓).
      */
-    | 'connection-failed';
+    | 'connection-failed'
+    /**
+     * **The board answered, and a write step failed** ✓ — the profile or the
+     * pack could not be written to the user data directory ✓.
+     *
+     * → It is **not a fault of the connection** ✓ → "the board said nothing"
+     *   would send the person to the baud rate ✗ while the disk is the
+     *   problem ✗ (measured on 2026-12-05 ✓).
+     */
+    | 'disk-failed';
   /** One sentence (plain language — do not merge "connection failed" and "the board said nothing" into one sentence) */
   message: string;
   /** What to check next (an empty array means there is nothing to warn about) */
@@ -271,6 +292,18 @@ export interface WizardRunResult {
   installedDir?: string;
   /** The id of this board (only present on success) */
   boardId?: string;
+  /**
+   * **Where the pack of this board came from** ✓ (only on success ✓).
+   *
+   * → `matched`: the application already carries a pack for this board ✓ —
+   *   **nothing was written** ✓ (measured on 2026-12-05 ✓: the wizard used to
+   *   make a second, worse board next to the shipped one ✗).
+   * → `reused`: the draft of an earlier run was there ✓ — not overwritten ✓.
+   * → `new`: this run made the draft ✓.
+   * → The page says which one it was ✓ — the config-directory row alone cannot tell a pack
+   *   that landed just now from one that was always there ✗.
+   */
+  packOrigin?: 'matched' | 'reused' | 'new';
   /**
    * **The code of the failure** ✓ (only on a failure ✓).
    *
@@ -435,6 +468,17 @@ export interface CockpitApi {
   filesEndpoint(): Promise<FileEndpointInfo>;
   connectionsList(): Promise<ConnectionInfo[]>;
   /**
+   * Listens for "the set of connections changed" (a profile was written or
+   * deleted, or the runtime moved to another connection).
+   *
+   * → The renderer answers the event by fetching `connectionsList` again ✓ —
+   *   the event carries the reason ✓, the list carries the facts ✓ (no
+   *   polling ✓).
+   *
+   * @returns The unsubscribe function.
+   */
+  onConnectionsChanged(cb: (reason: ConnectionsChangeReason) => void): () => void;
+  /**
    * Switch to a given board (the board picker of the UI).
    *
    * → If it cannot connect, it reports an error; it must not silently
@@ -591,6 +635,25 @@ export interface CockpitApi {
    */
   failureFor(message: string): AppErrorPayload | undefined;
 }
+
+/**
+ * **Why the set of connections changed** ✓ — a small closed set ✓ (one entry
+ * per main-side mutation point ✓):
+ *
+ * | Reason | The mutation point |
+ * |---|---|
+ * | `auto-repair` | the start-up repair wrote the machine-specific values into the user directory (`board/prepare.ts` ✓) |
+ * | `settings` | the person saved the board setup on the settings page (`board:apply` ✓) |
+ * | `delete` | a user-added board was removed (`devices:delete` ✓) |
+ * | `wizard` | the board-setup wizard installed a board (`wizard:run` ✓) |
+ * | `runtime` | the runtime started on, or switched to, another connection (which one is "current" changed ✓) |
+ */
+export type ConnectionsChangeReason =
+  | 'auto-repair'
+  | 'settings'
+  | 'delete'
+  | 'wizard'
+  | 'runtime';
 
 /** One usable connection: a summary of the profile plus its capability bits */
 /**

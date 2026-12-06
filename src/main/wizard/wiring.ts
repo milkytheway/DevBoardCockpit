@@ -1,10 +1,12 @@
 import { join } from 'node:path';
 import type { ConnectionProfile } from '../profiles/schema';
+import { loadProfiles } from '../profiles/loader';
 import { createConnection } from '../hal/registry';
 import type { Connection } from '../hal/connection';
 import { loadSettings, resolveAdbPath } from '../util/settings';
-import type { ErrorCode } from '../../shared/errors';
+import type { WizardRunResult } from '../../shared/ipc-contract';
 import { SessionLog } from '../logging/session-log';
+import { listPacksIn } from '../tags/binding';
 import { runWizard, type WizardDeps, type WizardResult } from './run';
 
 /**
@@ -90,30 +92,33 @@ export function wizardDeps(opts: WizardWiringOptions): WizardDeps {
     genericPackDir: join(opts.appRoot, 'profiles', 'boards', 'generic-linux'),
     boardsRoot: opts.userBoardsDir,
     profilesRoot: opts.userProfilesDir,
+    // → **The known packs** ✓ — the built-in directory first ✓ · the user's
+    //   last ✓ (on the same id the user's wins ✓ — the same order the runtime
+    //   reads them in ✓ · `listPacksIn` ✓) → the wizard recognises a board
+    //   the application already knows ✓.
+    packDirs: [join(opts.appRoot, 'profiles', 'boards'), opts.userBoardsDir],
+    listPacks: listPacksIn,
+    // → **The known profiles** ✓ — the merged view ✓ (the built-in identity ✓
+    //   · the values of this machine ✓) → the `device_key` the shipped
+    //   profiles already use is adopted ✓ (`board-adb` → `ATK-DLRK3588` ✓).
+    listProfiles: () =>
+      loadProfiles({
+        builtinDir: join(opts.appRoot, 'profiles', 'targets'),
+        userDir: opts.userProfilesDir,
+      }),
   };
 }
 
 /**
  * Run the wizard once ✓ — it returns what the interface shows ✓.
  *
- * → Four results ✓ — they are different faults ✓ (see
- *   `WizardRunResult` ✓).
+ * → Every kind is a different fault ✓ (see `WizardRunResult` ✓ — the shared
+ *   shape ✓: the host answers it ✓, the page draws it ✓).
  */
 export async function runWizardForHost(
   input: { port: string; baudrate: number; boardName?: string; transport?: 'serial' | 'adb' },
   opts: WizardWiringOptions,
-): Promise<{
-  ok: boolean;
-  kind: 'ok' | 'port-unopenable' | 'no-reply' | 'connection-dead' | 'connection-failed';
-  message: string;
-  hints: string[];
-  greenCount: number;
-  redCount: number;
-  installedDir?: string;
-  boardId?: string;
-  /** The code of the failure ✓ (the precise one ✓ — the kind is coarse ✓) */
-  code?: ErrorCode;
-}> {
+): Promise<WizardRunResult> {
   let result: WizardResult;
   try {
     result = await runWizard(input, wizardDeps(opts));
@@ -143,7 +148,12 @@ export async function runWizardForHost(
           (input.transport ?? 'serial') === 'adb'
           ? 'connection-failed'
           : 'port-unopenable'
-        : 'no-reply',
+        : result.firstTruth.kind === 'disk-failed'
+          ? // → **A failure of a step on disk is its own kind** ✓ — the board
+            //   answered ✓ → "the board said nothing" would send the person to
+            //   the baud rate ✗ (measured on 2026-12-05 ✓).
+            'disk-failed'
+          : 'no-reply',
     message: result.message,
     // The hint of the transport goes first ✓ (it is the most accurate one ✓ — the serial line knows "the reply was swallowed" ✓)
     hints: result.hint !== undefined ? [result.hint] : [],
@@ -153,8 +163,17 @@ export async function runWizardForHost(
     //   pop-up get it ✓.
     ...(result.code === undefined ? {} : { code: result.code }),
     ...(result.installedDir !== undefined ? { installedDir: result.installedDir } : {}),
-    ...(result.installedDir !== undefined
-      ? { boardId: result.installedDir.split(/[\\/]/).pop() }
-      : {}),
+    // → **The board id the run decided on** ✓ (the `device_key` ✓ — it is
+    //   carried explicitly ✓) → the path of the pack is only the fallback ✓
+    //   (for a known board the pack is the shipped one ✓ and the path names
+    //   the pack ✗, not the board ✗).
+    ...(result.boardId !== undefined
+      ? { boardId: result.boardId }
+      : result.installedDir !== undefined
+        ? { boardId: result.installedDir.split(/[\\/]/).pop() }
+        : {}),
+    // → **Where the pack came from** ✓ (matched ✓ · reused ✓ · new ✓) — the
+    //   page says what happened ✓.
+    ...(result.packOrigin === undefined ? {} : { packOrigin: result.packOrigin }),
   };
 }

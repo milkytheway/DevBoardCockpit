@@ -303,11 +303,35 @@ export function createCardWiring(deps: CardWiringDeps): CardWiring {
     layoutRebind: (from, to) => layout.rebind(from, to),
     layoutSet: (input) => {
       const connectionId = deps.currentConnectionId();
-      const installed = new Set(
-        registry.cards().map((c) => layoutKey(c.cardId, connectionId)),
-      );
+      const installedCards = registry.cards();
+      const installed = new Set(installedCards.map((c) => layoutKey(c.cardId, connectionId)));
       const previous = layout.get();
-      const state = normalizeLayout(input, now());
+      const sent = normalizeLayout(input, now());
+      /**
+       * **A cell of an installed card sits on the connection that is current
+       * now** ✓ — the page edits the cells of the connection it is shown ✓.
+       *
+       * → The card list of the page can be **one step behind** ✓: it was read
+       *   while nothing was connected ✓ → the board connected on its own ✓ →
+       *   a card placed in that moment carried the **old** connection id ✗
+       *   (measured on 2026-12-06 ✓: a card placed 0.6 s after the launch was
+       *   written as `(card, null)` ✗ → no instance carries `null` any more ✗
+       *   → the card was not placed any more ✗ and never came back ✗).
+       * → `rebind` does not cover it ✓ — it only follows a transition it
+       *   **sees** ✓, and this one was already consumed ✓.
+       * → A card that is **not installed** is left as it was sent ✓ (the page
+       *   cannot be behind for a card it does not show ✓ — its cell is kept
+       *   for its return ✓).
+       */
+      const installedIds = new Set(installedCards.map((c) => c.cardId));
+      const state: LayoutState = {
+        ...sent,
+        units: sent.units.map((unit) =>
+          installedIds.has(unit.cardId) && unit.connectionId !== connectionId
+            ? { ...unit, connectionId }
+            : unit,
+        ),
+      };
       const incoming = new Set(state.units.map((u) => layoutKey(u.cardId, u.connectionId)));
       // **A card that is not installed** (uninstalled but the user placed it) → keep its cell, so the position is still there when it comes back
       const kept = previous.units.filter(

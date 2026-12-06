@@ -323,6 +323,75 @@ describe('the card wiring · the cells of the work area follow the connection', 
       fx.cleanup();
     }
   });
+
+  /**
+   * **Measured on 2026-12-06** ✓ (a real board that connects on its own in the
+   * first second after the launch ✓ — four e2e judgments were red ✓, with a
+   * different subset every run ✓):
+   *
+   * → 0.6 s: a card is placed ✓ → the work area shows it ✓.
+   * → 3.5 s: **the card is gone** ✓ and it never comes back ✗.
+   * → The page had read its card list **while nothing was connected** ✓ → the
+   *   instances carried `null` ✓. The board connected ✓ and the next `list()`
+   *   consumed the transition ✓ (`null → board-adb` ✓). The click of the
+   *   person was built from the **instance of the earlier list** ✓ → the cell
+   *   was written as `(card, null)` ✓ → no instance carries `null` any more ✗
+   *   → the cell matches nothing ✗ → the card is not placed any more ✗.
+   * → `rebind` cannot help here ✓ — it only follows a transition it **sees** ✓.
+   */
+  it('**a card placed from a card list that is one step behind → the cell follows the connection anyway** (measured 2026-12-06 ✓)', () => {
+    const fx = fixture();
+    try {
+      let connectionId: string | null = null;
+      const wiring = wiringOf(fx, { connectionId: () => connectionId });
+      wiring.refresh();
+      // → The page reads the cards **while nothing is connected** ✓
+      expect(wiring.list()[0]?.connectionId).toBeNull();
+      // → The board connects on its own ✓ · the page asks again ✓ → the
+      //   transition is **consumed** here ✓ (this is the start-up path ✓)
+      connectionId = 'board-a';
+      expect(wiring.list()[0]?.connectionId).toBe('board-a');
+      // → …and the click that was already on its way arrives **now** ✓ — built
+      //   from the instance of the first list ✓ (`connectionId: null` ✓)
+      wiring.layoutSet({
+        version: 3,
+        units: [{ cardId: 'cpu-usage', connectionId: null, x: 2, y: 1, w: 3, h: 2 }],
+        density: 'comfortable',
+        promoted: null,
+        updatedAt: 0,
+      });
+      // → The cell has to sit where the instance is ✓ — **no matter in which
+      //   order the two messages arrived** ✓
+      expect(
+        wiring.layoutGet().units[0]?.connectionId,
+        'the cell is bound to the connection the runtime is on now',
+      ).toBe('board-a');
+      expect(wiring.layoutGet().units[0]).toMatchObject({ cardId: 'cpu-usage', x: 2, y: 1, w: 3, h: 2 });
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it('**the cell of a card that is not installed is left as it was sent** (the page cannot be behind for a card it does not show ✓)', () => {
+    const fx = fixture();
+    try {
+      const wiring = wiringOf(fx, { connectionId: () => 'board-a' });
+      wiring.refresh();
+      wiring.layoutSet({
+        version: 3,
+        units: [{ cardId: 'not-installed', connectionId: 'board-old', x: 0, y: 4, w: 3, h: 2 }],
+        density: 'comfortable',
+        promoted: null,
+        updatedAt: 0,
+      });
+      expect(wiring.layoutGet().units[0]).toMatchObject({
+        cardId: 'not-installed',
+        connectionId: 'board-old',
+      });
+    } finally {
+      fx.cleanup();
+    }
+  });
 });
 
 /**

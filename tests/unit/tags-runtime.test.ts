@@ -491,3 +491,158 @@ describe('the runtime · the retry · **only the code skips a candidate** ✓', 
     expect(attempts).toHaveLength(RETRY_BACKOFF_MS.length + 1);
   });
 });
+
+/**
+ * **`stop()` waits for the close** (review N25, read on 2026-12-05).
+ *
+ * → The old `stop()` did `void this.closeConnection()` and returned before
+ *   the connection was closed → `start()` built the next connection while
+ *   the tail of the old one (a sample still in flight, its `close`) was
+ *   still in the air → on a board switch an old reading could land on the
+ *   new board's wire.
+ * → The substitutes here close **slowly** (they wait for a promise the test
+ *   holds back), so "before" and "after" are observable.
+ * → `stop()` stays safe to call without awaiting (the call sites in
+ *   `main/index.ts` do): the close never rejects.
+ */
+describe('TagRuntime · stop() waits for the close (N25)', () => {
+  // → **A fresh pack directory per test** (the first block deletes its own ✓
+  //   → a shared one would find no pack in the second test ✓).
+  let dir: string;
+  beforeEach(() => {
+    dir = makePacksDir();
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('**start() again**: the first connection is closed before the second one opens ✓', async () => {
+    const events: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let built = 0;
+    const runtime = new TagRuntime({
+      packsDir: dir,
+      createConnection: () => {
+        built += 1;
+        return {
+          open: async () => {
+            events.push(`open-${built}`);
+          },
+          close: async () => {
+            events.push(`close-${built}`);
+            await gate;
+            events.push(`closed-${built}`);
+          },
+          ...fakeConnection(),
+        } as never;
+      },
+      createLog: () => ({ write: () => {}, close: () => {}, filePath: 'x' }) as never,
+    });
+
+    await runtime.start(profile('tiny'));
+    expect(built).toBe(1);
+
+    // The next start (a board switch) must not build the new connection
+    // while the close of the old one is still in flight.
+    const second = runtime.start(profile('tiny'));
+    // → The close has been started (it waits for the gate) and nothing else
+    //   has happened yet.
+    expect(events).toEqual(['open-1', 'close-1']);
+
+    release();
+    await second;
+    // → **closed-1 before open-2** — the tail of the old board never
+    //   overlaps the wire of the new one ✓.
+    expect(events).toEqual(['open-1', 'close-1', 'closed-1', 'open-2']);
+    expect(runtime.status.state).toBe('running');
+  });
+
+  it('**await runtime.stop()** resolves only after the close resolved ✓', async () => {
+    const events: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const runtime = new TagRuntime({
+      packsDir: dir,
+      createConnection: () =>
+        ({
+          open: async () => {
+            events.push('open');
+          },
+          close: async () => {
+            events.push('close');
+            await gate;
+            events.push('closed');
+          },
+          ...fakeConnection(),
+        }) as never,
+      createLog: () => ({ write: () => {}, close: () => {}, filePath: 'x' }) as never,
+    });
+
+    await runtime.start(profile('tiny'));
+    let stopped = false;
+    const stopping = runtime.stop().then(() => {
+      stopped = true;
+    });
+
+    // → The close is still in flight → the stop is not done.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(events).toEqual(['open', 'close']);
+    expect(stopped).toBe(false);
+
+    release();
+    await stopping;
+    expect(stopped).toBe(true);
+    expect(events).toEqual(['open', 'close', 'closed']);
+  });
+
+  it('**two stop() calls share one close** (the close is not started twice) ✓', async () => {
+    const events: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const runtime = new TagRuntime({
+      packsDir: dir,
+      createConnection: () =>
+        ({
+          open: async () => undefined,
+          close: async () => {
+            events.push('close');
+            await gate;
+            events.push('closed');
+          },
+          ...fakeConnection(),
+        }) as never,
+      createLog: () => ({ write: () => {}, close: () => {}, filePath: 'x' }) as never,
+    });
+
+    await runtime.start(profile('tiny'));
+    let firstDone = false;
+    let secondDone = false;
+    const first = runtime.stop().then(() => {
+      firstDone = true;
+    });
+    const second = runtime.stop().then(() => {
+      secondDone = true;
+    });
+
+    // → One connection, one close — the second stop joined the first one.
+    expect(events).toEqual(['close']);
+
+    // → Neither stop is done while the close is still in flight.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(firstDone).toBe(false);
+    expect(secondDone).toBe(false);
+
+    release();
+    await Promise.all([first, second]);
+    expect(firstDone).toBe(true);
+    expect(secondDone).toBe(true);
+    expect(events).toEqual(['close', 'closed']);
+  });
+});

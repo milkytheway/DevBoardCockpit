@@ -150,4 +150,66 @@ describe('the board setup wizard', () => {
     expect(await screen.findByText(/Access denied/)).toBeTruthy();
     expect(container.querySelector('.wizard-result__title')?.textContent).toBe('无法打开串口');
   });
+
+  it('a failed write step is shown as "写入失败" with disk checks — never as "no response"', async () => {
+    // → Measured on 2026-12-05 ✓: the pack was already on the disk → the
+    //   install refused it ✗ → the panel said "the board did not respond" ✗ with four
+    //   serial hints ✗ (the board had answered ✓ — the disk was the
+    //   problem ✓). The checks shown have to match the failure ✓.
+    const run = vi.fn(() =>
+      Promise.resolve({
+        ...BASE,
+        ok: false,
+        kind: 'disk-failed' as const,
+        message: '**the files of this board could not be written** —— EACCES: access denied',
+        greenCount: 0,
+        redCount: 0,
+        installedDir: undefined,
+      }),
+    );
+    const { container } = await renderWizard(run);
+    fireEvent.click(screen.getByRole('button', { name: '建立连接' }));
+
+    expect(await screen.findByText(/EACCES/)).toBeTruthy();
+    expect(container.querySelector('.wizard-result__title')?.textContent).toBe('写入失败');
+    expect(container.textContent, 'the serial hints do not apply').not.toContain('波特率');
+    expect(container.textContent).toContain('用户数据目录可写');
+    expect(container.textContent).toContain('磁盘有可用空间');
+  });
+
+  it('a board the application already knows: the outcome says nothing new was made', async () => {
+    // → Measured on 2026-12-05 ✓: the wizard made a second board next to the
+    //   shipped one ✗. Now the host binds to the shipped pack ✓ — and the
+    //   panel has to **say so** ✓ (otherwise the config-directory row points at a place
+    //   where nothing landed ✓ and the person cannot tell what happened ✓).
+    const known = vi.fn(() =>
+      Promise.resolve({ ...BASE, packOrigin: 'matched' as const, boardId: 'ATK-DLRK3588' }),
+    );
+    const { container } = await renderWizard(known);
+    fireEvent.click(screen.getByRole('button', { name: '建立连接' }));
+
+    expect(await screen.findByText('开发板已添加')).toBeTruthy();
+    expect(container.textContent).toContain('应用已自带这块板的配置');
+    expect(container.textContent).toContain('没有新建');
+  });
+
+  it('a profile made by an earlier run: the outcome says it was reused, not overwritten', async () => {
+    const again = vi.fn(() => Promise.resolve({ ...BASE, packOrigin: 'reused' as const }));
+    const { container } = await renderWizard(again);
+    fireEvent.click(screen.getByRole('button', { name: '建立连接' }));
+
+    expect(await screen.findByText('开发板已添加')).toBeTruthy();
+    expect(container.textContent).toContain('沿用了上次生成的配置');
+    expect(container.textContent).not.toContain('应用已自带');
+  });
+
+  it('a draft made by this run adds no such line', async () => {
+    const fresh = vi.fn(() => Promise.resolve({ ...BASE, packOrigin: 'new' as const }));
+    const { container } = await renderWizard(fresh);
+    fireEvent.click(screen.getByRole('button', { name: '建立连接' }));
+
+    expect(await screen.findByText('开发板已添加')).toBeTruthy();
+    expect(container.textContent).not.toContain('应用已自带');
+    expect(container.textContent).not.toContain('沿用了上次');
+  });
 });

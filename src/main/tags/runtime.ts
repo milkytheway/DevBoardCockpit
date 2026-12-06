@@ -115,6 +115,15 @@ export class TagRuntime {
    */
   private unsubscribe: (() => void) | undefined;
   private connection: Connection | undefined;
+  /**
+   * **The close that is in flight right now** (shared — see `stop()`).
+   *
+   * → `stop()` hands this promise back ✓ → a second `stop()` while the close
+   *   is still running joins it ✓ instead of starting another close on the
+   *   same connection ✓ → and `start()` awaits it ✓ so the tail of the old
+   *   connection cannot overlap the new one (N25).
+   */
+  private closePromise: Promise<void> | undefined;
   private state: RuntimeState = 'idle';
   private detail: string | undefined;
   private profileId: string | undefined;
@@ -166,7 +175,11 @@ export class TagRuntime {
    *   not talking to ✓ (found on 2026-11-21 ✓).
    */
   async start(profile: ConnectionProfile): Promise<RuntimeStatus> {
-    this.stop();
+    // → **The old connection is closed before the new one is built** ✓ (N25):
+    //   `stop()` hands back the close that is in flight ✓ → awaiting it here
+    //   is what keeps the tail of the old board (a sample still in flight,
+    //   its `close`) off the new board's wire ✓.
+    await this.stop();
     this.detailCode = undefined;
 
     // ── 1) Build the connection ✓ ──
@@ -433,11 +446,17 @@ export class TagRuntime {
    *   stay in the store ✓ (the interface ✓ · the cards ✓ · the agent ✓ all
    *   read them ✓ → "one board's information does not show up under another
    *   board" ✓).
+   * → **The close is part of the stop** ✓ (N25) — the returned promise
+   *   resolves only after the connection has closed ✓ → `start()` awaits it
+   *   and the tail of the old board never overlaps the new board's wire ✓.
+   *   A second call while the close is in flight waits for the same close ✓
+   *   (it never starts a second close on the same connection ✓). The close
+   *   never rejects ✓ → a call site that fires `stop()` and walks away is
+   *   still safe ✓.
    */
-  stop(): void {
+  stop(): Promise<void> {
     this.scheduler?.stop();
     this.scheduler = undefined;
-    void this.closeConnection();
     // → **The store is cleared first** ✓ — the listeners have to hear that
     //   the readings of the old board are gone ✓ (the interface must not
     //   keep the numbers of a board that is no longer there ✓) → and only
@@ -453,6 +472,15 @@ export class TagRuntime {
     this.state = 'idle';
     this.detail = undefined;
     this.detailCode = undefined;
+    // → **The close is awaited, not fired and forgotten** ✓ (the old
+    //   `void this.closeConnection()` returned before the connection was
+    //   closed ✓): the promise is **shared** — whoever stops next joins the
+    //   close that is in flight ✓ — and it is handed to the caller ✓ so a
+    //   start can wait for it ✓.
+    this.closePromise ??= this.closeConnection().finally(() => {
+      this.closePromise = undefined;
+    });
+    return this.closePromise;
   }
 
   /** The snapshot of the current readings (a late subscriber sees the current numbers through it) */

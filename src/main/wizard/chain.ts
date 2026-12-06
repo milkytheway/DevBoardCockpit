@@ -67,8 +67,17 @@ import type { ErrorCode } from '../../shared/errors';
 export interface FirstTruth {
   /** Does it hold ✓ */
   ok: boolean;
-  /** Which fault ✓ ("it did not reply" and "it cannot be reached" are different ✓) */
-  kind: 'ok' | 'port-unopenable' | 'no-reply' | 'wrong-baud';
+  /**
+   * Which fault ✓ ("it did not reply" and "it cannot be reached" are
+   * different ✓).
+   *
+   * → `disk-failed` is **not a fault of the connection at all** ✓ — the
+   *   board answered ✓, the probe ran ✓, and a **write step failed** ✓
+   *   (measured on 2026-12-05 ✓: the failure of the install was reported as
+   *   "the board said nothing" ✗ → the person went looking at the baud rate ✗
+   *   while the disk was the problem ✗).
+   */
+  kind: 'ok' | 'port-unopenable' | 'no-reply' | 'wrong-baud' | 'disk-failed';
   /** One sentence ✓ */
   detail: string;
   /**
@@ -102,7 +111,7 @@ export interface TruthTable {
 /** The "description" of the wizard ✓ — what the interface shows ✓ */
 export interface WizardDescription {
   /** Which situation it is right now ✓ */
-  kind: 'ok' | 'port-unopenable' | 'no-reply' | 'wrong-baud' | 'connection-dead';
+  kind: 'ok' | 'port-unopenable' | 'no-reply' | 'wrong-baud' | 'connection-dead' | 'disk-failed';
   /** One sentence ✓ (in plain language ✓) */
   message: string;
   /** What to check next ✓ (an empty array = nothing to remind about ✓) */
@@ -153,6 +162,14 @@ const WRONG_BAUD_HINTS = [
   '  try a few common baud rates in a serial tool ✓ — **this board is 1500000** ✓.',
 ];
 
+/** The board answered, but a write step failed → say the disk ✓ (the checks match the fault ✓) */
+const DISK_HINTS = [
+  '**the board answered — the failure is on this machine** ✓ (the checks of the serial line do not apply here ✓).',
+  '  ① **is the user data directory writable?** ✓ (the wizard writes the profile and the pack there ✓);',
+  '  ② **does the disk have free space?** ✓;',
+  '  ③ **retry** ✓ — a transient lock of the directory lets go ✓.',
+];
+
 /**
  * The state → the description ✓ (what the interface shows ✓).
  *
@@ -195,6 +212,17 @@ export function describeWizard(state: WizardState): WizardDescription {
         kind: 'port-unopenable',
         message: `**the serial port cannot be opened** ✓ —— ${truth.detail}`,
         hints: PORT_HINTS,
+        next: null,
+      };
+    }
+    if (truth.kind === 'disk-failed') {
+      // → **The board answered** ✓ → the failure is on the disk ✓ → saying
+      //   "the board said nothing" here would send the person to the baud
+      //   rate ✗ while the directory is the problem ✗.
+      return {
+        kind: 'disk-failed',
+        message: `**the files of this board could not be written** ✓ —— ${truth.detail}`,
+        hints: DISK_HINTS,
         next: null,
       };
     }

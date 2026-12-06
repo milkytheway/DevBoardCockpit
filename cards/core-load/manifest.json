@@ -4,7 +4,7 @@
   "id": "core-load",
   "name": "每核负载",
   "version": "3.0.0",
-  "description": "平均占用为主读数，峰值与总占用为辅助，8 核柱状；读 cpu.usage / cpu.core.*.usage / cpu.core.*.cluster",
+  "description": "平均占用为主读数，峰值与总占用为辅助，逐核柱状；读 cpu.usage / cpu.core.*.usage / cpu.core.*.cluster",
   "entry": "index.html",
   "requires": {
     "tags": ["cpu.usage"]

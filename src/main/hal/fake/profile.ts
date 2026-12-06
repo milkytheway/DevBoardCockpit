@@ -17,6 +17,18 @@ import type { ConnectionProfile } from '../../profiles/schema';
 /** The id of the fake profile (it is also the connection's id). */
 export const FAKE_PROFILE_ID = 'fake-board';
 
+/**
+ * **Is this id one of the fake board's?** ✓
+ *
+ * → One source of truth ✓ (`fakeProfileIds` ✓ — the extra roles of
+ *   `COCKPIT_FAKE_PROFILES` count too ✓) → the write paths ask **here** ✓
+ *   and never keep a second literal of the id ✗ (AGENTS.md §8: the fake
+ *   board's connection profile is never written to disk ✓).
+ */
+export function isFakeProfileId(id: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return fakeProfileIds(env).includes(id);
+}
+
 /** What the environment says. */
 export type FakeMode = 'off' | 'on' | 'only';
 

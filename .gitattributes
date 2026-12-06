@@ -18,3 +18,7 @@
 #   that installs the build ✓).
 *.exe  binary
 *.dll  binary
+
+# A raw reply of the serial line (escape sequences, CR, NUL): it is **bytes**, not text —
+# the line-ending normalisation must not touch it (it holds no LF to convert, but it must never gain one).
+*.bin  binary

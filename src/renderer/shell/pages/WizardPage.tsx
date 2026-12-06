@@ -89,6 +89,9 @@ const strings = {
   // → **The connection failed** ✓ — and it is not a serial port ✓ (the ADB
   //   line has none ✓) → the title has to say so ✓.
   resultConnectionFailed: { 'zh-Hans': '连接失败', en: 'The connection failed' },
+  // → **A write step failed** ✓ — the board answered ✓ → the title may not
+  //   say "no response" ✗ (the person would go looking at the cable ✗).
+  resultDiskFailed: { 'zh-Hans': '写入失败', en: 'Could not write the board files' },
 
   // ── Failure hints ──
   hintPortExclusive: {
@@ -135,6 +138,20 @@ const strings = {
     'zh-Hans': '确认已安装 adb 并在 PATH 中',
     en: 'Check that adb is installed and on the PATH',
   },
+  // → **The checks of a write failure** ✓ — the serial hints do not apply
+  //   here ✓ (the board answered ✓ · the disk is the problem ✓).
+  hintDataDirWritable: {
+    'zh-Hans': '确认用户数据目录可写',
+    en: 'Check that the user data directory is writable',
+  },
+  hintDiskSpace: {
+    'zh-Hans': '确认磁盘有可用空间',
+    en: 'Check that the disk has free space',
+  },
+  hintDiskRetry: {
+    'zh-Hans': '重试一次（目录被临时占用时会恢复）',
+    en: 'Retry once (a transient directory lock lets go)',
+  },
 
   // ── Form ──
   boardDetails: { 'zh-Hans': '设备信息', en: 'Device' },
@@ -165,6 +182,18 @@ const strings = {
   countUnavailable: { 'zh-Hans': '项不可用', en: 'unavailable' },
   initialPack: { 'zh-Hans': '初始配置', en: 'Initial profile' },
   packLandedAt: { 'zh-Hans': '配置目录', en: 'Profile directory' },
+  // ── Where the pack came from ✓ (the page says what happened ✓) ──
+  // → Measured on 2026-12-05 ✓: for the board the application already knows
+  //   the wizard made a second board ✗ — now it binds to the shipped pack ✓,
+  //   and the panel has to say so ✓ (the config-directory row alone cannot ✓).
+  packOriginMatched: {
+    'zh-Hans': '应用已自带这块板的配置，直接使用，没有新建。',
+    en: 'The application already carries the profile of this board — it is used as it is, nothing new was made.',
+  },
+  packOriginReused: {
+    'zh-Hans': '沿用了上次生成的配置，没有覆盖你的修改。',
+    en: 'The profile made by an earlier run was reused — your edits were kept.',
+  },
   copy: { 'zh-Hans': '复制', en: 'Copy' },
   copied: { 'zh-Hans': '已复制', en: 'Copied' },
   copyFailed: { 'zh-Hans': '复制失败', en: 'Copy failed' },
@@ -195,6 +224,8 @@ const RESULT_TITLE: Record<WizardRunResult['kind'], Localised> = {
   'no-reply': strings.resultNoReply,
   'connection-dead': strings.resultConnectionDead,
   'connection-failed': strings.resultConnectionFailed,
+  // → **The write failed** ✓ — the board answered ✓ → its own title ✓.
+  'disk-failed': strings.resultDiskFailed,
 };
 
 const FALLBACK_HINTS: Record<WizardRunResult['kind'], readonly Localised[]> = {
@@ -221,6 +252,13 @@ const FALLBACK_HINTS: Record<WizardRunResult['kind'], readonly Localised[]> = {
     strings.hintAdbInstalled,
     strings.hintChangeCable,
     strings.hintPortCloseIt,
+  ],
+  // → **The checks match the failure** ✓ — a serial-hint list is wrong for a
+  //   disk error ✓ (the board answered ✓).
+  'disk-failed': [
+    strings.hintDataDirWritable,
+    strings.hintDiskSpace,
+    strings.hintDiskRetry,
   ],
 };
 
@@ -711,6 +749,13 @@ function WizardOutcome({
         {' '}
         {t(strings.countUnavailable)}
       </p>
+
+      {/* What happened to the pack ✓ — a draft made just now needs no line ✓ */}
+      {result.packOrigin === 'matched' ? (
+        <p className="wizard-hint">{t(strings.packOriginMatched)}</p>
+      ) : result.packOrigin === 'reused' ? (
+        <p className="wizard-hint">{t(strings.packOriginReused)}</p>
+      ) : null}
 
       {result.installedDir !== undefined ? (
         <div className="wizard-installed">

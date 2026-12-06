@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { serialCapabilities, SerialConnection, type SerialPortFactory } from '../../src/main/hal/serial';
 import { classifySerialOpenError } from '../../src/main/hal/serial-errors';
 
@@ -7,6 +9,19 @@ const profile = {
   options: { port: 'COM3', baudrate: 1500000 },
 };
 const log = { write: vi.fn(), close: vi.fn(), filePath: 'x' };
+
+/**
+ * **The redraw the line editor of the real board adds to an echoed line that
+ * is wider than its terminal** (measured on 2026-12-06 ✓ — the verbatim bytes
+ * between the two markers, `fixtures/hal/serial-echo-redraw.bin` ✓).
+ *
+ * → The wizard's model command met it in 40 of 40 runs of the product's own
+ *   sequence ✓ → the reply began with the redraw ✗ → the wizard took it for
+ *   the model of the board ✗ (finding N4 ✓).
+ */
+const REDRAW = readFileSync(join(resolve(process.cwd()), 'fixtures', 'hal', 'serial-echo-redraw.bin'), 'latin1');
+/** The part of it that belongs to the echoed line: the redraw, up to (not including) the newline that ends it — the fake adds that newline itself, and the rest of the sample is the model */
+const ECHO_TAIL = REDRAW.slice(0, REDRAW.indexOf('\r\n'));
 
 /**
  * A fake serial port: it **echoes every line it receives**, the way a real
@@ -20,8 +35,12 @@ const log = { write: vi.fn(), close: vi.fn(), filePath: 'x' };
  *   → it echoes that line (the marker appears the first time)
  *   → it writes the result of the command
  *   → it executes the echo (the marker appears the second time)
+ *
+ * `echoTail` is what the line editor of the board puts between the echoed
+ * line and its newline when it redraws the line (measured ✓ — a real board
+ * does it for a line wider than its terminal ✓).
  */
-const fakeBoard = (output = 'hi'): { factory: SerialPortFactory; sent: string[] } => {
+const fakeBoard = (output = 'hi', echoTail = ''): { factory: SerialPortFactory; sent: string[] } => {
   const sent: string[] = [];
   let cb: ((chunk: string) => void) | undefined;
   const factory: SerialPortFactory = async () => ({
@@ -30,7 +49,7 @@ const fakeBoard = (output = 'hi'): { factory: SerialPortFactory; sent: string[] 
       const line = data.replace(/\r\n$/, '');
       const m = /;\s*echo\s+(__DBC\d+_\d+__)\s*$/.exec(line);
       // The echo (the marker appears the first time)
-      cb?.(`${line}\r\n`);
+      cb?.(`${line}${echoTail}\r\n`);
       if (!m) return;
       // The output of the command
       cb?.(`${output}\r\n`);
@@ -76,6 +95,15 @@ describe('SerialConnection.exec', () => {
     await conn.open();
     const res = await conn.exec('uptime');
     expect(res.stdout).not.toContain('__DBC');
+  });
+
+  it('an echoed line the board redraws — the reply does not begin with the redraw (measured 2026-12-06, fact S9)', async () => {
+    const { factory } = fakeBoard('ATK-DLRK3588 Board\0', ECHO_TAIL);
+    const conn = new SerialConnection(profile, log as never, factory);
+    await conn.open();
+    const res = await conn.exec('cat /proc/device-tree/model', { timeoutMs: 5000 });
+    expect(res.timedOut).toBe(false);
+    expect(res.stdout, 'the model of the board, not the redraw of the echo line').toBe('ATK-DLRK3588 Board\0');
   });
 
   it('an output beyond 64 KB is still claimed back — the old "absolute index plus clipping" would fail there for good', async () => {

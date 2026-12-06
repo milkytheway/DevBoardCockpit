@@ -21,6 +21,8 @@ regression immediately.
 | `metrics/snapshot-degraded.txt` | A synthetic **degraded** sample | Malformed data must parse as `unavailable`, never as `0` |
 | `session-log/serial-session.log` | A real serial session log | Session log format (timestamp prefix, ANSI stripping, event lines) |
 | `validator/illegal-floor-downgrade.yaml` | A deliberately **illegal** board pack | Negative case: declaring `reboot` as `reversible` must be rejected |
+| `hal/serial-echo-redraw.bin` | A real serial reply (2026-12-06): what came back between the two markers when the board's line editor redrew the echoed command line — bytes, not text (escape sequences, CR, NUL) | The content of a reply begins after the newline that ends the echoed line (device fact S9); `extractMarkerOutput` and `SerialConnection.exec` |
+| `wizard/model-cursor-escapes.log` | **Reconstructed** from the failure report of 2026-12-05: what the dialog showed of a model reply that began with escape sequences (`ESC[A` + `ESC[C` × 39). The verbatim reply of that fault is the file above | A reply of escape sequences only is not the model of a board (the wizard answers "no reply" instead of making an id of them) |
 
 ## Two generations of section format
 

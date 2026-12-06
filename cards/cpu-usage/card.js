@@ -11,20 +11,60 @@ const groupsEl = document.getElementById('groups');
 const noteEl = document.getElementById('note');
 
 const readings = new Map();
-let coreOrder = [];
 let lastGood = null;
 
-const CORE_COUNT = 8;
+// The cores come from the readings, not from a constant: one cell per core
+// that the board really has (a 4-core board gets 4 cells, a 12-core board
+// gets 12). The pack's `proc_stat` reader emits one `cpu.core.<n>.usage`
+// (and one `cpu.core.<n>.cluster`) per core that `/proc/stat` reports.
+const CORE_USAGE_PATTERN = 'cpu.core.*.usage';
+const CORE_CLUSTER_PATTERN = 'cpu.core.*.cluster';
+const CORE_USAGE_RE = /^cpu\.core\.(\d+)\.usage$/;
 
-function subscribeWithRetry(name, cb) {
+/**
+ * The value the runtime already holds (contract spec/03 §7.1: `subscribe`
+ * delivers only the **later** values) — measured on 2026-12-06: a card
+ * placed between two samples showed "…" until the next push, although the
+ * value was there. `tags.list()` holds only what was really read → nothing
+ * is invented.
+ */
+function readHeld(name, deliver, stopped) {
+  Promise.resolve()
+    .then(() => cockpit.tags.list())
+    .then(
+      (held) => {
+        if (stopped() || !Array.isArray(held)) return;
+        for (const item of held) {
+          if (item && item.tag === name && typeof item.status === 'string') deliver(item);
+        }
+      },
+      () => undefined,
+    );
+}
+
+function subscribeWithRetry(kind, name, cb) {
   let stopped = false;
+  // → **A reading never travels back in time** (the held value may be older
+  //   than a push that arrived first).
+  let newestAt = -Infinity;
+  const deliver = (reading) => {
+    const at = reading && typeof reading.at === 'number' ? reading.at : NaN;
+    if (at === at && at < newestAt) return;
+    if (at === at) newestAt = at;
+    cb(reading);
+  };
   const attempt = () => {
     if (stopped) return;
-    Promise.resolve(cockpit.tags.subscribe(name, cb)).then(
+    const call =
+      kind === 'pattern' ? cockpit.tags.subscribePattern(name, deliver) : cockpit.tags.subscribe(name, deliver);
+    Promise.resolve(call).then(
       (result) => {
         if (result && result.ok === false && result.reason === 'not_connected') {
           setTimeout(attempt, 150);
+          return;
         }
+        // A pattern has no single value to read: its tags are sampled every second anyway
+        if (kind !== 'pattern') readHeld(name, deliver, () => stopped);
       },
       () => setTimeout(attempt, 150),
     );
@@ -89,21 +129,29 @@ function coreFillClass(value) {
   return 'cpu__bar-fill';
 }
 
+/** The core indexes the readings report, ordered by index */
+function coreIndexes() {
+  const indexes = [];
+  for (const tag of readings.keys()) {
+    const match = CORE_USAGE_RE.exec(tag);
+    if (match) indexes.push(Number(match[1]));
+  }
+  return indexes.sort((a, b) => a - b);
+}
+
 function renderGroups() {
   if (!groupsEl) return;
   groupsEl.replaceChildren();
 
   const clusters = new Map();
-  for (const index of coreOrder) {
+  for (const index of coreIndexes()) {
     const cluster = readings.get(`cpu.core.${index}.cluster`);
     const label = cluster && typeof cluster.value === 'string' ? cluster.value : '核心';
     if (!clusters.has(label)) clusters.set(label, []);
     clusters.get(label).push(index);
   }
-  if (clusters.size === 0) {
-    const fallback = { 核心: Array.from({ length: CORE_COUNT }, (_, i) => i) };
-    for (const [label, indexes] of Object.entries(fallback)) clusters.set(label, indexes);
-  }
+  // Before the first reading there is nothing to draw: the card waits instead
+  // of inventing cores (the headline keeps its pending presentation).
 
   for (const [label, indexes] of clusters) {
     const group = document.createElement('div');
@@ -152,19 +200,17 @@ function update() {
   renderGroups();
 }
 
-for (let index = 0; index < CORE_COUNT; index += 1) {
-  coreOrder.push(index);
-  subscribeWithRetry(`cpu.core.${index}.usage`, (reading) => {
-    readings.set(`cpu.core.${index}.usage`, reading);
-    update();
-  });
-  subscribeWithRetry(`cpu.core.${index}.cluster`, (reading) => {
-    readings.set(`cpu.core.${index}.cluster`, reading);
-    update();
-  });
-}
-
-subscribeWithRetry('cpu.usage', (reading) => {
+subscribeWithRetry('pattern', CORE_USAGE_PATTERN, (reading) => {
+  if (!reading || typeof reading.tag !== 'string') return;
+  readings.set(reading.tag, reading);
+  update();
+});
+subscribeWithRetry('pattern', CORE_CLUSTER_PATTERN, (reading) => {
+  if (!reading || typeof reading.tag !== 'string') return;
+  readings.set(reading.tag, reading);
+  update();
+});
+subscribeWithRetry('name', 'cpu.usage', (reading) => {
   readings.set('cpu.usage', reading);
   update();
 });

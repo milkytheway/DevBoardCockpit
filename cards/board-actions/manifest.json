@@ -12,7 +12,7 @@
   "layout": { "w": 4, "h": 4, "min_w": 3, "min_h": 3 },
   "permissions": {
     "read": ["cpu.governor", "custom.rk3588-atk.backlight.brightness"],
-    "write": ["led.set", "backlight.set", "cpu.governor.set"]
+    "write": ["led.set", "backlight.set", "cpu.governor.set_all"]
   },
   "actions": []
 }

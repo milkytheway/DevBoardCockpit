@@ -2,10 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { runWizard, boardIdOf, serialProfileOf, profileExists } from '../../src/main/wizard/run';
+import { runWizard, boardIdOf, serialProfileOf, profileExists, type WizardDeps } from '../../src/main/wizard/run';
 import { validatePack, errorsOf } from '../../src/main/tags/validator';
 import type { Connection, ExecResult } from '../../src/main/hal/connection';
-import type { ConnectionProfile } from '../../src/main/profiles/schema';
 import type { SessionLog } from '../../src/main/logging/session-log';
 import { makeError } from '../../src/shared/errors';
 
@@ -102,19 +101,19 @@ function fakeConnection(): {
   return { connection, commands };
 }
 
-function deps(root: string, conn: Connection): {
-  createConnection: (p: ConnectionProfile, log: SessionLog) => Connection;
-  createLog: (label: string, transport: string) => SessionLog;
-  genericPackDir: string;
-  boardsRoot: string;
-  profilesRoot: string;
-} {
+function deps(root: string, conn: Connection): WizardDeps {
   return {
     createConnection: () => conn,
     createLog: () => ({}) as unknown as SessionLog,
     genericPackDir: GENERIC_DIR,
     boardsRoot: join(root, 'boards'),
     profilesRoot: join(root, 'profiles'),
+    // **No known pack fits the fake's model** — this file tests the draft
+    // path (the recognition of a known board has its own file ✓
+    // `wizard-known-board.test.ts` ✓)
+    packDirs: [join(root, 'boards')],
+    listPacks: () => [],
+    listProfiles: () => [],
   };
 }
 
@@ -161,8 +160,8 @@ describe('the wizard · **the main flow**', () => {
         deps(root, connection),
       );
       expect(r.ok).toBe(true);
-      expect(profileExists(join(root, 'profiles'), 'myboard')).toBe(true);
-      const raw = readFileSync(join(root, 'profiles', 'board-myboard.json'), 'utf8');
+      expect(profileExists(join(root, 'profiles'), 'board-myboard-serial')).toBe(true);
+      const raw = readFileSync(join(root, 'profiles', 'board-myboard-serial.json'), 'utf8');
       const profile = JSON.parse(raw) as Record<string, unknown>;
       expect(profile['board_pack']).toBe('myboard');
       expect(profile['device_key']).toBe('myboard');
@@ -197,7 +196,7 @@ describe('the wizard · **the main flow**', () => {
       expect(r.pack?.name).toBe('ATK-DLRK3588 Board');
       expect(r.pack?.id).toBe('ATK-DLRK3588-Board');
       const profile = JSON.parse(
-        readFileSync(join(root, 'profiles', 'board-ATK-DLRK3588-Board.json'), 'utf8'),
+        readFileSync(join(root, 'profiles', 'board-ATK-DLRK3588-Board-serial.json'), 'utf8'),
       ) as Record<string, unknown>;
       expect(profile['label']).toBe('Board · ATK-DLRK3588 Board');
     } finally {

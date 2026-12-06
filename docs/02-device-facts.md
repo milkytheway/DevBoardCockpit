@@ -225,6 +225,23 @@ adb shell which modprobe depmod insmod
 | S6 | one line at a time | the serial line buffer cannot swallow a multi-line script | metric sampling needs a single-line variant (the `supports_script=False` branch of the previous project) | 🟢 |
 | S7 | no file transfer | sending files over UART is meaningless | `capabilities()` does not include `files`, and the UI disables the file browser accordingly | 🟢 |
 | S8 | port enumeration | PowerShell's `Win32_SerialPort` cannot list the CH343, but the port really is there | use pyserial's `list_ports` (the previous project already did this) | 🟢 |
+| S9 | the echoed line is redrawn | a command line wider than the 80 columns the board's `bash` assumes is redrawn by its line editor (`ESC[A`, `ESC[C` × 39 or × 79, `ESC[K`, then the re-echoed tail of the marker); the redraw arrives **between the echoed marker and the newline that ends the echoed line** — the reply seemed to begin with escape sequences and a stray `_` (the wizard took them for the model of the board) | the content begins after **the first newline** that follows the first occurrence, not only after an adjacent one (S2 as written); the sample is `fixtures/hal/serial-echo-redraw.bin` | 🟢 |
+
+#### S9, measured (2026-12-06)
+
+Sequence (the product's own: the port probe of the detection, then the first
+command of the wizard), 40 of 40 replies carried the redraw:
+probe the ports one by one as the detection does (open, `\r`, 600 ms, close) →
+500 ms later open the console's port at 1500000 and send
+`cat /proc/device-tree/model; echo __DBC<pid>_<ms>__\r\n` without any pause.
+What came back between the two markers, verbatim:
+` \r` `ESC[A` `ESC[C`×79 `ESC[K` `_` `\r\n` `ATK-DLRK3588 Board` `\0`
+(267 bytes). The prompt (`root@ATK-DLRK3588:/# `) is 21 columns wide and the
+command line 60 more, so the echo crosses column 80.
+With a pause of 300 ms after opening the port the reply was clean 10 of 10
+times — the redraw depends on how the line editor takes the burst, so it is
+intermittent in use (1 of 3 wizard runs on 2026-12-06) and cannot be judged
+from a single run.
 
 ### 4.3 The whole reading chain works over serial (2026-11-13) 🟢
 

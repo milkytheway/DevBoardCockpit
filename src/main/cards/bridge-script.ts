@@ -206,6 +206,27 @@ ${namespaces}
     }
   });
 
+  // ── The uncaught errors the early listener script caught (finding N31) ──
+  //
+  // Delivery goes over the SAME channel as cockpit.log ("log" over the port):
+  // the host attributes it by the port and appends it to this card's runtime
+  // log. The message already carries the greppable "uncaught:" prefix.
+  //
+  // ── Queue or drop? QUEUE, then drop at the deadline ──
+  //
+  // The entries queued before this module ran are drained here. "ask" waits
+  // for the port up to PORT_TIMEOUT_MS; if the handshake never completes the
+  // entry is dropped then — a card that never connects has no log to write
+  // into, and the queue must not grow without bound.
+  const uncaught = window.__cockpitUncaught;
+  if (uncaught) {
+    uncaught.deliver = (entry) => {
+      ask('log', { level: 'error', message: entry.message });
+    };
+    const queued = uncaught.queue.splice(0, uncaught.queue.length);
+    for (const entry of queued) uncaught.deliver(entry);
+  }
+
   parent.postMessage({ type: 'cockpit-hello', instanceId: INSTANCE_ID }, '*');
 })();
 `;

@@ -1735,8 +1735,12 @@ const MUTATIONS = [
     apply: (s) =>
       replace(
         s,
-        '          return withVersion(\n            failure(reasonOf(err), err instanceof Error ? err.message : String(err)),\n          );',
-        "          return withVersion({ ok: true, run_id: 'wf-bogus' }); // mutation: a failure is reported as a success",
+        // → Re-pointed on 2026-12-06 ✓: the catch grew its `busy` mapping
+        //   (and its comment block ✓) → the old literal matched nothing ✗ →
+        //   the guard proved nothing ✓ (`check-stale-mutants` found it ✓).
+        //   The return is now put **in front of** the original one ✓.
+        "          pack = workflows.pack(id);\n        } catch (err) {",
+        "          pack = workflows.pack(id);\n        } catch (err) {\n          return withVersion({ ok: true, run_id: 'wf-bogus' }); // mutation: a failure is reported as a success",
       ),
   },
   {
@@ -2528,8 +2532,8 @@ const MUTATIONS = [
       replace(
         replace(
           s,
-          '    this.stop();\n    this.detailCode = undefined;',
-          '    this.stop();\n    this.detailCode = undefined;\n    // mutation: it claims the board before it is connected\n    this.profileId = profile.id;\n    this.deviceKey = deviceKeyOf(profile);',
+          '    await this.stop();\n    this.detailCode = undefined;',
+          '    await this.stop();\n    this.detailCode = undefined;\n    // mutation: it claims the board before it is connected\n    this.profileId = profile.id;\n    this.deviceKey = deviceKeyOf(profile);',
         ),
         '      this.profileId = undefined;\n      this.deviceKey = undefined;',
         '      // mutation: the identity of a board that was not reached stays',
@@ -2717,6 +2721,274 @@ const MUTATIONS = [
         s,
         '  return { profileId: profile.id, boardId: deviceKeyOf(profile) };',
         '  return { profileId: profile.id }; // mutation: the board is not carried',
+      ),
+  },
+
+  // ── The first-use walkthrough of 2026-12-05 (work package W1) ──
+  // Measured on a real board ✓ → fixed on 2026-12-06 ✓ → each guard below
+  // puts one fix back into its broken shape ✓.
+  {
+    name: 'M252 the first sample of a group **does not wait a full period** (✓ N10 ✓ — the identity card waited 30 s ✗)',
+    file: 'src/main/tags/scheduler.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/tags-scheduler.test.ts'],
+    expect: 'sampled once **immediately**',
+    apply: (s) =>
+      replace(
+        s,
+        '      this.onTick(group);\n      this.arm(group);',
+        '      // this.onTick(group); // mutation: the first sample waits a full period\n      this.arm(group);',
+      ),
+  },
+  {
+    name: 'M253 two `stop()` calls **share the close that is in flight** (✓ N25 ✓)',
+    file: 'src/main/tags/runtime.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/tags-runtime.test.ts'],
+    expect: 'two stop() calls share one close',
+    apply: (s) =>
+      replace(
+        s,
+        '    this.closePromise ??= this.closeConnection().finally(() => {',
+        '    this.closePromise = this.closeConnection().finally(() => { // mutation: the close in flight is not shared',
+      ),
+  },
+  {
+    name: 'M254 `start()` **waits for the old connection to close** before it builds the new one (✓ N25 ✓)',
+    file: 'src/main/tags/runtime.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/tags-runtime.test.ts'],
+    expect: 'the first connection is closed before the second one opens',
+    apply: (s) =>
+      replace(
+        s,
+        '    await this.stop();\n    this.detailCode = undefined;',
+        '    void this.stop(); // mutation: it does not wait for the close\n    this.detailCode = undefined;',
+      ),
+  },
+  {
+    name: 'M255 the wizard judges the reply **on its printable text** (✓ N4 ✓ — the cursor keys of the shell were taken for the model ✗)',
+    file: 'src/main/wizard/run.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/wizard-first-truth.test.ts'],
+    expect: 'a reply of only cursor sequences is not a model',
+    apply: (s) =>
+      replace(
+        s,
+        'const printable = stripControlOf(result.stdout).trim();',
+        'const printable = result.stdout.trim(); // mutation: the raw output decides',
+      ),
+  },
+  {
+    name: 'M256 a wizard run **reuses the pack that is already there** (✓ N3 ✓ — the second run failed ✗)',
+    file: 'src/main/wizard/run.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/wizard-known-board.test.ts'],
+    expect: 'a second run for the same board reuses the draft pack',
+    apply: (s) =>
+      replace(
+        s,
+        "      if (existsSync(join(dir, 'board.yaml'))) {",
+        '      if (false) { // mutation: the pack that is there is not reused',
+      ),
+  },
+  {
+    name: 'M257 the wizard **binds a board it already knows to the pack it carries** (✓ N2 ✓ — it made a second board ✗)',
+    file: 'src/main/wizard/run.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/wizard-known-board.test.ts'],
+    expect: 'the shipped board gets no draft pack',
+    apply: (s) =>
+      replace(
+        s,
+        '    if (hits.length === 1) {',
+        '    if (hits.length === 1 && false) { // mutation: a known board is drafted again',
+      ),
+  },
+  {
+    name: 'M258 a failure of a write step **is its own kind** — never "the board said nothing" (✓ N3d ✓)',
+    file: 'src/main/wizard/wiring.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/wizard-known-board.test.ts'],
+    expect: 'the wiring gives the disk failure its own kind',
+    apply: (s) =>
+      replace(
+        s,
+        "            'disk-failed'\n          : 'no-reply',",
+        "            'no-reply' // mutation: the write failure is called a reply problem\n          : 'no-reply',",
+      ),
+  },
+  {
+    name: 'M259 **the fake board\'s profile is never written to disk** (✓ N42 ✓)',
+    file: 'src/main/board/persist.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/board/persist.test.ts'],
+    expect: "the fake board's id is never written",
+    apply: (s) =>
+      replace(
+        s,
+        '  if (isFakeProfileId(profile.id)) {',
+        '  if (false && isFakeProfileId(profile.id)) { // mutation: the fake profile is written like a real one',
+      ),
+  },
+  {
+    name: 'M260 a fake profile **that reached the disk is removed at start-up** (✓ N42 ✓)',
+    file: 'src/main/board/persist.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/board/persist.test.ts'],
+    expect: 'a fake profile that reached the disk is removed',
+    apply: (s) =>
+      replace(
+        s,
+        "    rmSync(path, { force: true });\n    removed.push(id);",
+        '    // rmSync(path, { force: true }); // mutation: the leftover stays\n    removed.push(id);',
+      ),
+  },
+  {
+    name: 'M261 the settings save **skips the fake board before anything is written** (✓ N42 ✓)',
+    file: 'src/main/board/apply.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/board/connections-changed.test.ts'],
+    expect: 'the fake profile is skipped before anything is written',
+    apply: (s) =>
+      replace(
+        s,
+        '    if (isFakeProfileId(profile.id)) continue;',
+        '    // mutation: the fake board is not skipped',
+      ),
+  },
+  {
+    name: 'M262 the bars of the core-load card **follow the cores the readings carry** (✓ N21 ✓ — eight were invented ✗)',
+    file: 'cards/core-load/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/core-load-card.test.tsx'],
+    expect: 'a 4-core board gets 4',
+    apply: (s) =>
+      replace(
+        s,
+        'function coreIndexes() {\n  const indexes = [];',
+        'function coreIndexes() {\n  const indexes = [0, 1, 2, 3, 4, 5, 6, 7]; // mutation: eight cores are invented',
+      ),
+  },
+  {
+    name: 'M263 the per-core cells of the CPU card **follow the cores the readings carry** (✓ N21 ✓)',
+    file: 'cards/cpu-usage/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/cpu-usage-card.test.tsx'],
+    expect: 'a 4-core board gets 4',
+    apply: (s) =>
+      replace(
+        s,
+        'function coreIndexes() {\n  const indexes = [];',
+        'function coreIndexes() {\n  const indexes = [0, 1, 2, 3, 4, 5, 6, 7]; // mutation: eight cores are invented',
+      ),
+  },
+  {
+    name: 'M264 the LED switch **claims nothing until the board was read** (✓ it claims no state until then ✗)',
+    file: 'cards/board-actions/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/board-actions-card.test.tsx'],
+    expect: 'a fresh card shows an unknown LED state',
+    apply: (s) =>
+      replace(
+        s,
+        'let ledOn = null;',
+        'let ledOn = false; // mutation: it claims a state before anything was read',
+      ),
+  },
+  {
+    name: 'M265 an uncaught error of a card **reaches the log of the card** (✓ N31 ✓)',
+    file: 'src/main/cards/bridge-script.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/uncaught-forwarding.test.ts'],
+    expect: 'still reaches the log channel',
+    apply: (s) =>
+      replace(
+        s,
+        "    uncaught.deliver = (entry) => {\n      ask('log', { level: 'error', message: entry.message });\n    };",
+        '    uncaught.deliver = () => { /* mutation: the uncaught error is swallowed */ };',
+      ),
+  },
+  {
+    name: 'M266 a built-in card **reads only what the shipped pack provides** (✓ otherwise it is degraded on the board people have ✗)',
+    file: 'cards/board-actions/manifest.json',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/builtin-cards-invoke.test.ts'],
+    expect: 'every `permissions.read` pattern of a built-in card is provided by',
+    apply: (s) =>
+      replace(
+        s,
+        '"read": ["cpu.governor", "custom.rk3588-atk.backlight.brightness"],',
+        '"read": ["cpu.governor", "custom.rk3588-atk.backlight.brightness", "custom.*.led.brightness"],',
+      ),
+  },
+  {
+    name: 'M267 every action a built-in card invokes **is in its `permissions.write`** (✓ contract §9 rule 7 ✓)',
+    file: 'cards/board-actions/manifest.json',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/builtin-cards-invoke.test.ts'],
+    expect: 'is in `permissions.write`',
+    apply: (s) =>
+      replace(
+        s,
+        '"write": ["led.set", "backlight.set", "cpu.governor.set_all"]',
+        '"write": ["led.set", "backlight.set", "cpu.governor.set"]',
+      ),
+  },
+  {
+    name: 'M268 the shell **reads the connection list again when the host announces a change** (✓ N1 ✓ — the picker said "not connected" for 87 s ✗)',
+    file: 'src/renderer/shell/data.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-connections.test.tsx'],
+    expect: 'the picker names the board after the event',
+    apply: (s) =>
+      replace(
+        s,
+        'const off = api.onConnectionsChanged(() => refresh());',
+        'const off = api.onConnectionsChanged(() => undefined); // mutation: the event is ignored',
+      ),
+  },
+  {
+    name: 'M269 when the runtime moves to another connection **the cards, the cells and the list are read again** (the start-up race ✓)',
+    file: 'src/renderer/shell/data.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-connections.test.tsx'],
+    expect: 'the cards, the cells and the connection list are read again',
+    apply: (s) =>
+      replace(
+        s,
+        '    lastProfileId.current = runtimeProfileId;\n    refreshCards();\n    refreshLayout();\n    refreshConnections();',
+        '    lastProfileId.current = runtimeProfileId; // mutation: nothing is read again',
+      ),
+  },
+  {
+    name: 'M270 the wizard outcome **says when nothing new was made** (✓ a board the application already knows ✓)',
+    file: 'src/renderer/shell/pages/WizardPage.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/wizard-page.test.tsx'],
+    expect: 'the outcome says nothing new was made',
+    apply: (s) =>
+      replace(
+        s,
+        "{result.packOrigin === 'matched' ? (",
+        "{false && result.packOrigin === 'matched' ? ( // mutation: the line is never shown",
+      ),
+  },
+  {
+    name: 'M271 a card placed from a card list that is one step behind **stays in the work area** (measured on 2026-12-06 ✓ — it vanished at 3.5 s ✗)',
+    file: 'src/main/cards/wiring.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/wiring.test.ts'],
+    expect: 'the cell follows the connection anyway',
+    apply: (s) =>
+      replace(
+        s,
+        'installedIds.has(unit.cardId) && unit.connectionId !== connectionId',
+        'false && installedIds.has(unit.cardId) && unit.connectionId !== connectionId // mutation: the cell keeps the stale connection',
+      ),
+  },
+  {
+    name: 'M272 a serial reply **begins after the newline that ends the echoed line** (✓ fact S2 ✓ — the redraw of the board was handed out as the reply ✗)',
+    file: 'src/main/hal/session.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/marker.test.ts', 'tests/unit/serial.test.ts', 'tests/unit/wizard-first-truth.test.ts'],
+    expect: 'the reply starts after the newline that ends the echoed line',
+    apply: (s) =>
+      replace(
+        s,
+        '    if (echoLineEnd >= 0 && echoLineEnd < second) start = echoLineEnd + 1;',
+        "    if (after.startsWith('\\r\\n')) start = 2; else if (after.startsWith('\\n')) start = 1; // mutation: only a newline adjacent to the marker is skipped",
+      ),
+  },
+  {
+    name: 'M273 a card **reads the value the runtime already holds** after subscribing (✓ contract §7.1 ✓ — a slow tag stayed "waiting" for a whole period ✗)',
+    file: 'cards/board-identity/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/cards-current-value.test.tsx'],
+    expect: 'without any push',
+    apply: (s) =>
+      replace(
+        s,
+        '        readHeld(name, deliver, () => stopped);',
+        '        // readHeld(name, deliver, () => stopped); // mutation: the card waits for the next push',
       ),
   },
 ];

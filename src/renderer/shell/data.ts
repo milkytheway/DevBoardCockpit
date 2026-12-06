@@ -56,9 +56,14 @@ function useLatest<T>(value: T): { current: T } {
 /**
  * Connection profiles.
  *
- * → **Read once at boot** ✓ (a profile only changes on a restart ✓), but
- *   **which one is current does change** ✓ (the user switched device ✓) →
- *   **so it has to be refreshable** ✓.
+ * → **Read at boot, then re-read when the host says so** ✓: the set of
+ *   connections changes while the application runs (the automatic repair
+ *   writes the repaired profile ✓ · the settings save ✓ · the wizard ✓ · a
+ *   deletion ✓) and **which one is current** changes when the runtime starts
+ *   or switches ✓ → the host **pushes** `connections:changed` ✓ and the list
+ *   is fetched again ✓ — no polling ✓ (finding N1 ✓: the boot-time fetch
+ *   alone left the board picker on "not connected" for 87 s while the board was
+ *   already sampling ✗ — measured on the real board, 2026-12-05 ✓).
  */
 export function useConnections(reportError: ReportError): {
   connections: ConnectionInfo[];
@@ -77,10 +82,46 @@ export function useConnections(reportError: ReportError): {
   }, [report]);
 
   useEffect(() => {
+    const api = window.cockpit;
+    if (!api) return undefined;
     refresh();
+    // → **One event, one re-fetch** ✓ (the event carries the reason ✓, the
+    //   fetched list carries the facts ✓).
+    const off = api.onConnectionsChanged(() => refresh());
+    return off;
   }, [refresh]);
 
   return { connections, refresh };
+}
+
+/**
+ * **The runtime is on a different connection** → what hangs off it is read
+ * again.
+ *
+ * → The card instances carry the new connection id ✓ and the host re-bound
+ *   the cells of the work area to it ✓ → both are read again ✓ (without it
+ *   the cards of the main area disappear ✗ — found on 2026-11-22 ✓).
+ * → **And the connection list** ✓ — its `current` flag follows the runtime ✓
+ *   → the board picker names the connected board ✓ without any click ✓.
+ * → This covers the **start-up race** ✓: the `connections:changed` event of
+ *   the automatic repair fires before the renderer is listening ✓ (the
+ *   window is still loading ✓) → the first status answer names the profile ✓
+ *   → the list is fetched anyway ✓.
+ */
+export function useRuntimeProfileRefresh(
+  runtimeProfileId: string | null,
+  refreshCards: () => void,
+  refreshLayout: () => void,
+  refreshConnections: () => void,
+): void {
+  const lastProfileId = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastProfileId.current === runtimeProfileId) return;
+    lastProfileId.current = runtimeProfileId;
+    refreshCards();
+    refreshLayout();
+    refreshConnections();
+  }, [runtimeProfileId, refreshCards, refreshConnections, refreshLayout]);
 }
 
 /** Runtime status: once at boot, then polled (the host has no push for it). */

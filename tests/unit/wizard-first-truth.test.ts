@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { firstTruthOf, kindForError } from '../../src/main/wizard/run';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { firstTruthOf, kindForError, boardIdOf, boardNameFromModel } from '../../src/main/wizard/run';
+import { SerialConnection, type SerialPortFactory } from '../../src/main/hal/serial';
 import { AppError } from '../../src/shared/errors';
 import type { Connection, ExecResult } from '../../src/main/hal/connection';
 
@@ -132,5 +135,145 @@ describe('the criterion of the failure · **the code decides** ✓', () => {
     //   must not be read as one ✓.
     const foreign = Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' });
     expect(kindForError(foreign)).toBe('no-reply');
+  });
+});
+
+/**
+ * **The reply is judged on its printable text** ✓ — added 2026-12-06.
+ *
+ * Why this had to be added (**measured on a real board**):
+ *
+ * → Measured on 2026-12-05 ✓: one run in five read **escape sequences as the
+ *   model** from the serial line ✓ — `\x1b[A` followed by `\x1b[C` × 39 is
+ *   what the failure dialog showed ✓ — because the criterion took the raw
+ *   `stdout` ✓ → the redraw of the echoed command line was accepted as "the
+ *   model" ✗ → the board id became that string ✗ → the profile could not
+ *   even be written ✗ (`profiles\targets\board-<ESC>[A…json` ✗).
+ * → The cause is in the transport ✓ (measured 2026-12-06 ✓, 40 of 40 ✓ —
+ *   device fact S9 ✓): the line editor of the board redraws an echoed line
+ *   that is wider than its terminal ✓ → the transport now ends the echoed
+ *   line at its newline ✓ (`fixtures/hal/serial-echo-redraw.bin` ✓).
+ * → The stripping here is the line behind it ✓: escape sequences and control
+ *   characters carry nothing about the board ✓ → they never decide the text ✓.
+ *
+ * ── The vector ──
+ *
+ * `fixtures/wizard/model-cursor-escapes.log` is **reconstructed** from what
+ * the dialog showed on 2026-12-05 (`\x1b[A` + `\x1b[C` × 39, 120 bytes) — the
+ * raw reply of that run was not recorded. It is read as it is by the test.
+ */
+
+/** The vector: a reply that consists of escape sequences only */
+const CURSOR_ESCAPES = readFileSync(
+  join(resolve(process.cwd()), 'fixtures', 'wizard', 'model-cursor-escapes.log'),
+  'utf8',
+);
+
+/** A connection whose board answers with exactly the given stdout */
+function answeringConnection(stdout: string): Connection {
+  return {
+    id: 'fake',
+    transport: 'serial',
+    async exec(): Promise<ExecResult> {
+      return { exitCode: 0, stdout, stderr: '', durationMs: 2, timedOut: false };
+    },
+  } as unknown as Connection;
+}
+
+describe('the first truth · **the reply is judged on its printable text** ✓ (2026-12-05)', () => {
+  it('**a reply of only cursor sequences is not a model — the board said nothing** (**the vector of the measured fault** ✓)', async () => {
+    // → The vector as it is ✓ — what the dialog showed on 2026-12-05 ✓
+    //   (`\x1b[A` + `\x1b[C` × 39 ✓ — 120 characters ✓).
+    expect([...CURSOR_ESCAPES].filter((ch) => ch === '\u001b').length).toBe(40);
+    const truth = await firstTruthOf(answeringConnection(CURSOR_ESCAPES));
+    expect(truth.ok, 'a sequence of cursor movements is not "the board answered"').toBe(false);
+    expect(truth.kind).toBe('no-reply');
+    // → **Nothing that resembles the sequence may survive** ✓ — not in the
+    //   detail ✓ (the interface shows it ✗ otherwise ✓) and not in a name or
+    //   an id derived from it ✓.
+    expect(truth.detail).not.toContain('\u001b');
+    expect(boardIdOf(CURSOR_ESCAPES), 'no escape sequence in an id — ever').toBe('board');
+    expect(boardNameFromModel(CURSOR_ESCAPES, 'fallback')).toBe('fallback');
+  });
+
+  it('**a real model followed by cursor sequences keeps the model** ✓ (**the decision: the printable text wins** ✓)', async () => {
+    // → **The decision, written down** ✓: the cursor sequences are noise of
+    //   the terminal ✓ — the printable text around them is the model ✓ → the
+    //   sequences are removed and **the model stays** ✓ (dropping the whole
+    //   reply would refuse a board that answered correctly ✓).
+    // → Measured on 2026-12-06 ✓: the noise arrives **before** the model ✓
+    //   (it is the redraw of the echoed command line ✓ — device fact S9 ✓ —
+    //   the transport cuts it off at the newline of that line ✓). This order
+    //   is kept honest as well ✓: the printable text wins wherever it is ✓.
+    const truth = await firstTruthOf(answeringConnection(`ATK-DLRK3588 Board${CURSOR_ESCAPES}`));
+    expect(truth.ok, 'the model is there — the noise does not refuse it').toBe(true);
+    expect(truth.detail).toBe('ATK-DLRK3588 Board');
+    expect(truth.detail).not.toContain('\u001b');
+    expect(boardNameFromModel(`ATK-DLRK3588 Board${CURSOR_ESCAPES}`, 'fallback')).toBe(
+      'ATK-DLRK3588 Board',
+    );
+  });
+
+  it('**a clean reply behaves exactly as before** ✓ (**the hardening does not touch it** ✓)', async () => {
+    const truth = await firstTruthOf(answeringConnection('ATK-DLRK3588 Board\n'));
+    expect(truth.ok).toBe(true);
+    expect(truth.kind).toBe('ok');
+    expect(truth.detail).toBe('ATK-DLRK3588 Board');
+    expect(boardIdOf('我的板子')).toBe('我的板子');
+    expect(boardIdOf('a/b')).toBe('a-b');
+  });
+
+  it('**no single control character survives into a name or an id** ✓ (**even for raw input** ✓)', async () => {
+    // → `boardIdOf` and `boardNameFromModel` are exported ✓ → they may be
+    //   called with raw output ✓ → the hardening lives inside them ✓ (**not
+    //   only in the caller** ✓).
+    const raw = `x\u0000y\u0007z\u001b[31m\u0008`;
+    // eslint-disable-next-line no-control-regex
+    expect(boardIdOf(raw)).not.toMatch(/[\u0000-\u001F\u007F]/);
+    expect(boardNameFromModel(raw, 'fallback')).toBe('xyz');
+  });
+
+  /**
+   * → The whole chain, on the **verbatim bytes of the real board** ✓
+   *   (`fixtures/hal/serial-echo-redraw.bin` ✓ — 40 of 40 replies of
+   *   2026-12-06 ✓): the serial transport ✓ → the first truth ✓. Before the
+   *   transport cut the echoed line at its newline ✓, the wizard received
+   *   ` \r ESC[A ESC[C×79 ESC[K _ \r\n ATK-DLRK3588 Board \0` ✗ → with the
+   *   control characters stripped a stray `_` was left in front of the model
+   *   ✗ (it reached the label of a connection profile ✗).
+   */
+  it('**the verbatim reply of the real board** — the redraw of the echoed line, then the model → the model, and nothing else', async () => {
+    const raw = readFileSync(join(resolve(process.cwd()), 'fixtures', 'hal', 'serial-echo-redraw.bin'), 'latin1');
+    const echoTail = raw.slice(0, raw.indexOf('\r\n'));
+    let received: ((chunk: string) => void) | undefined;
+    const factory: SerialPortFactory = async () => ({
+      write(data: string) {
+        const line = data.replace(/\r\n$/, '');
+        const marker = /;\s*echo\s+(__DBC\d+_\d+__)\s*$/.exec(line);
+        // The echoed line, redrawn by the line editor of the board ✓
+        received?.(`${line}${echoTail}\r\n`);
+        if (!marker) return;
+        received?.(`ATK-DLRK3588 Board\0\r\n`);
+        received?.(`${marker[1]}\r\n`);
+      },
+      onData(handler) {
+        received = handler;
+      },
+      onError() {
+        /* no-op */
+      },
+      async close() {
+        /* no-op */
+      },
+    });
+    const connection = new SerialConnection(
+      { id: 'wizard-probe', label: 'wizard', transport: 'serial', options: { port: 'COM3', baudrate: 1500000 } },
+      { write: () => undefined, close: () => undefined, filePath: 'x' } as never,
+      factory,
+    );
+    await connection.open();
+    const truth = await firstTruthOf(connection);
+    expect(truth.ok, truth.detail).toBe(true);
+    expect(truth.detail, 'no redraw and no stray character in front of the model').toBe('ATK-DLRK3588 Board');
   });
 });

@@ -67,6 +67,16 @@ describe('the script that listens for the CSP violations', () => {
     expect(tag).not.toContain('type="module"');
   });
 
+  it('**it listens for the uncaught errors as well** (the window `error` / `unhandledrejection` events — the bridge is a module and runs too late for a syntax error in card.js)', () => {
+    const script = cspScriptFor('inst-1');
+    expect(script).toContain("addEventListener('error'");
+    expect(script).toContain("addEventListener('unhandledrejection'");
+    // The greppable prefix of the finding: every entry says what it is
+    expect(script).toContain('uncaught:');
+    // Entries made before the bridge starts are **queued**, not dropped
+    expect(script).toContain('__cockpitUncaught');
+  });
+
   it('the script has no external dependency (it runs in an opaque origin iframe, there is no Node and no network)', () => {
     const script = cspScriptFor('inst-1');
     expect(script).not.toMatch(/\brequire\s*\(/);

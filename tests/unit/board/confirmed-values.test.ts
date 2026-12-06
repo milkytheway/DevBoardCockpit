@@ -112,4 +112,19 @@ describe('the confirmed values · the profiles', () => {
     const profile = applyValues(guest, VALUES);
     expect(profile.options['host']).toBe('198.51.100.10');
   });
+
+  it('**the fake board\'s profile is not filled with the confirmed values** ✓ (its profile is made up in memory ✓ — AGENTS.md §8 ✓ · found on 2026-12-05 ✓)', () => {
+    const fake: ConnectionProfile = {
+      id: 'fake-board',
+      label: 'fake board · synthetic data',
+      transport: 'ssh',
+      board_pack: 'rk3588-atk',
+      device_key: 'fake-board',
+      options: { pty: false, prompt: 'fake@rk3588' },
+    };
+    const profile = applyValues(fake, VALUES);
+    expect(profile.options['host']).toBeUndefined();
+    expect(profile.options['key_filename']).toBeUndefined();
+    expect(profile.options['pty']).toBe(false);
+  });
 });

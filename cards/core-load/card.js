@@ -1,6 +1,6 @@
 /**
- * Per-core load: one headline (average), eight bars, peak/total as a compact
- * auxiliary line. No gradient fills, no glow.
+ * Per-core load: one headline (average), one bar per core, peak/total as a
+ * compact auxiliary line. No gradient fills, no glow.
  */
 
 const valueEl = document.getElementById('value');
@@ -10,18 +10,58 @@ const barsEl = document.getElementById('bars');
 const noteEl = document.getElementById('note');
 
 const readings = new Map();
-const CORE_COUNT = 8;
 let lastGood = null;
 
-function subscribeWithRetry(name, cb) {
+// The cores come from the readings, not from a constant: one bar per core
+// that the board really has (the pack's `proc_stat` reader emits one
+// `cpu.core.<n>.usage` per core that `/proc/stat` reports).
+const CORE_USAGE_PATTERN = 'cpu.core.*.usage';
+const CORE_USAGE_RE = /^cpu\.core\.(\d+)\.usage$/;
+
+/**
+ * The value the runtime already holds (contract spec/03 §7.1: `subscribe`
+ * delivers only the **later** values) — measured on 2026-12-06: a card
+ * placed between two samples showed "…" until the next push, although the
+ * value was there. `tags.list()` holds only what was really read → nothing
+ * is invented.
+ */
+function readHeld(name, deliver, stopped) {
+  Promise.resolve()
+    .then(() => cockpit.tags.list())
+    .then(
+      (held) => {
+        if (stopped() || !Array.isArray(held)) return;
+        for (const item of held) {
+          if (item && item.tag === name && typeof item.status === 'string') deliver(item);
+        }
+      },
+      () => undefined,
+    );
+}
+
+function subscribeWithRetry(kind, name, cb) {
   let stopped = false;
+  // → **A reading never travels back in time** (the held value may be older
+  //   than a push that arrived first).
+  let newestAt = -Infinity;
+  const deliver = (reading) => {
+    const at = reading && typeof reading.at === 'number' ? reading.at : NaN;
+    if (at === at && at < newestAt) return;
+    if (at === at) newestAt = at;
+    cb(reading);
+  };
   const attempt = () => {
     if (stopped) return;
-    Promise.resolve(cockpit.tags.subscribe(name, cb)).then(
+    const call =
+      kind === 'pattern' ? cockpit.tags.subscribePattern(name, deliver) : cockpit.tags.subscribe(name, deliver);
+    Promise.resolve(call).then(
       (result) => {
         if (result && result.ok === false && result.reason === 'not_connected') {
           setTimeout(attempt, 150);
+          return;
         }
+        // A pattern has no single value to read: its tags are sampled every second anyway
+        if (kind !== 'pattern') readHeld(name, deliver, () => stopped);
       },
       () => setTimeout(attempt, 150),
     );
@@ -47,12 +87,25 @@ function fillClass(value) {
   return 'core__fill';
 }
 
+/** The core indexes the readings report, ordered by index */
+function coreIndexes() {
+  const indexes = [];
+  for (const tag of readings.keys()) {
+    const match = CORE_USAGE_RE.exec(tag);
+    if (match) indexes.push(Number(match[1]));
+  }
+  return indexes.sort((a, b) => a - b);
+}
+
 function renderBars() {
   if (!barsEl) return;
+  const indexes = coreIndexes();
+  // Before the first reading there is nothing to draw: the card waits instead
+  // of inventing cores (the headline keeps its pending presentation).
   const existing = barsEl.children.length;
-  if (existing !== CORE_COUNT) {
+  if (existing !== indexes.length) {
     barsEl.replaceChildren();
-    for (let index = 0; index < CORE_COUNT; index += 1) {
+    for (const index of indexes) {
       const column = document.createElement('div');
       column.className = 'core__bar';
       column.title = `核心 ${index}`;
@@ -72,9 +125,10 @@ function renderBars() {
     }
   }
 
-  for (let index = 0; index < CORE_COUNT; index += 1) {
-    const column = barsEl.children[index];
+  for (let position = 0; position < indexes.length; position += 1) {
+    const column = barsEl.children[position];
     if (!column) continue;
+    const index = indexes[position];
     const reading = readings.get(`cpu.core.${index}.usage`);
     const percent =
       reading && typeof reading.value === 'number' ? Math.max(0, Math.min(100, reading.value)) : 0;
@@ -114,7 +168,7 @@ function render() {
   }
 
   let peak = null;
-  for (let index = 0; index < CORE_COUNT; index += 1) {
+  for (const index of coreIndexes()) {
     const core = readings.get(`cpu.core.${index}.usage`);
     if (core && typeof core.value === 'number') {
       peak = peak === null ? core.value : Math.max(peak, core.value);
@@ -136,13 +190,12 @@ function render() {
   renderBars();
 }
 
-for (let index = 0; index < CORE_COUNT; index += 1) {
-  subscribeWithRetry(`cpu.core.${index}.usage`, (reading) => {
-    readings.set(`cpu.core.${index}.usage`, reading);
-    render();
-  });
-}
-subscribeWithRetry('cpu.usage', (reading) => {
+subscribeWithRetry('pattern', CORE_USAGE_PATTERN, (reading) => {
+  if (!reading || typeof reading.tag !== 'string') return;
+  readings.set(reading.tag, reading);
+  render();
+});
+subscribeWithRetry('name', 'cpu.usage', (reading) => {
   readings.set('cpu.usage', reading);
   render();
 });

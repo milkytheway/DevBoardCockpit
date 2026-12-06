@@ -25,6 +25,7 @@ import {
   useLayout,
   usePermissions,
   useRuntime,
+  useRuntimeProfileRefresh,
   useTagStream,
 } from './data';
 import { runtimeText } from './format';
@@ -212,21 +213,13 @@ export function Shell(): JSX.Element {
   // → **The one exit** ✓ (the failure of the endpoint goes there ✓).
   const fileEndpoint = useFileEndpoint(page === 'files', boardKey, reportError);
 
-  // → **The connection the runtime is on changed** ✓ → the instances of the
-  //   cards carry the new connection id ✓ and the host re-bound the cells of
-  //   the work area to it ✓ → so **both** are read again ✓.
-  // → Without it the cards of the main area disappear ✗ — the board that
-  //   connects **on its own** at start ✗ (the usual case ✓) changes the
-  //   connection id ✗ while the cells keep the old one ✗ → no key matches ✗
-  //   → the card is not placed any more ✗ (found on 2026-11-22 ✓).
+  // → **The connection the runtime is on changed** ✓ → the card instances,
+  //   the cells of the work area **and the connection list** are read again ✓
+  //   (`useRuntimeProfileRefresh` in `data.ts` ✓ — the list's `current` flag
+  //   follows the runtime ✓ → the picker names the board without a click ✓,
+  //   and the start-up race is covered ✓).
   const runtimeProfileId = runtime.profileId ?? null;
-  const lastProfileId = useRef<string | null>(null);
-  useEffect(() => {
-    if (lastProfileId.current === runtimeProfileId) return;
-    lastProfileId.current = runtimeProfileId;
-    refreshCards();
-    refreshLayout();
-  }, [runtimeProfileId, refreshCards, refreshLayout]);
+  useRuntimeProfileRefresh(runtimeProfileId, refreshCards, refreshLayout, refreshConnections);
 
   /**
    * **A link that opened again clears the failures of that kind** ✓.

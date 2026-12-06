@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
-import { IPC, type CockpitApi, type IpcChannel, type IpcResult } from '../shared/ipc-contract';
+import {
+  IPC,
+  type CockpitApi,
+  type ConnectionsChangeReason,
+  type IpcChannel,
+  type IpcResult,
+} from '../shared/ipc-contract';
 import { appErrorToException, type AppErrorPayload } from '../shared/errors';
 import type { TagReading } from '../shared/tag-reading';
 
@@ -126,6 +132,15 @@ export const api: CockpitApi = {
     const handler = (): void => cb();
     ipcRenderer.on(IPC.cardsChanged, handler);
     return () => ipcRenderer.off(IPC.cardsChanged, handler);
+  },
+  // → **The set of connections changed** ✓ (a profile was written or deleted
+  //   ✓ · the runtime moved to another connection ✓) → the shell fetches the
+  //   list again ✓ (finding N1 ✓ — the picker said "not connected" while the board
+  //   was already sampling ✗).
+  onConnectionsChanged: (cb) => {
+    const handler = (_e: IpcRendererEvent, reason: ConnectionsChangeReason): void => cb(reason);
+    ipcRenderer.on(IPC.connectionsChanged, handler);
+    return () => ipcRenderer.off(IPC.connectionsChanged, handler);
   },
   onTagChanged: (cb) => {
     const handler = (_e: IpcRendererEvent, reading: TagReading): void => cb(reading);

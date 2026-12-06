@@ -10,9 +10,10 @@
       <div class="ops__row">
         <div class="ops__head">
           <span class="ops__label">板载 LED</span>
-          <button id="led" class="ops__switch" type="button" role="switch" aria-checked="false">
+          <!-- Until the card has read the board no state is claimed: "—" and no aria-checked -->
+          <button id="led" class="ops__switch" type="button" role="switch">
             <span class="ops__track"><span class="ops__thumb"></span></span>
-            <span id="led-text" class="ops__value">关</span>
+            <span id="led-text" class="ops__value">—</span>
           </button>
         </div>
         <span id="led-note" class="ops__note">执行后回读</span>
