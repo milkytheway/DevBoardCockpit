@@ -8,6 +8,7 @@ import {
   readBoardIPv4,
   readBoardModel,
   probeSerialPorts,
+  portStatesOf,
   type PortProbe,
 } from '../../../src/main/board/detect';
 import type { SpawnResult } from '../../../src/main/util/spawn';
@@ -145,5 +146,31 @@ describe('the detection · the serial ports', () => {
     expect(out.silent).toEqual([]);
     // → **busy is not silent** ✓ (the port is not "wrong" ✓ — it is held ✓)
     expect(out.busy).toEqual(['COM3']);
+  });
+
+  /**
+   * **All three truths travel to the interface** ✓ (`BoardDetection.ports`
+   * ✓).
+   *
+   * → The handler used to keep **only** the answering ports ✗ → the
+   *   detection page showed a busy port as if it did not exist ✗ — and a
+   *   busy port is exactly the interesting one ✓ (it may be the right port ✓
+   *   held by this application's own sampling ✓ or by another program ✓).
+   */
+  it('**portStatesOf carries answered / silent / busy through** ✓ (in the order of the ports ✓)', () => {
+    const states = portStatesOf(
+      [{ path: 'COM3' }, { path: 'COM5' }, { path: 'COM7' }],
+      { answering: ['COM7'], silent: ['COM3'], busy: ['COM5'] },
+    );
+    expect(states).toEqual([
+      { path: 'COM3', state: 'silent' },
+      { path: 'COM5', state: 'busy' },
+      { path: 'COM7', state: 'answered' },
+    ]);
+  });
+
+  it('**a port of which none of the lists speaks stays silent** ✓ (no state is invented ✓)', () => {
+    const states = portStatesOf([{ path: 'COM9' }], { answering: [], silent: [], busy: [] });
+    expect(states).toEqual([{ path: 'COM9', state: 'silent' }]);
   });
 });

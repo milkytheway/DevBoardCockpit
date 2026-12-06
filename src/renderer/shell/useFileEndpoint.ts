@@ -1,7 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
 import { envelopeOf } from './error-envelope';
+import { errorText } from './error-text';
+import { useT, type Localised } from './i18n';
 import type { ReportError } from './data';
 import type { FileEndpointInfo } from '../../shared/ipc-contract';
+
+/**
+ * **Interface wording** —— every string the user can read is in this table ✓.
+ */
+const strings = {
+  // → **One failure, one surface** ✓ — the pop-up says *what* happened ✓
+  //   (the 0.2.0 decision ✓) → the inline line points there ✓ and never
+  //   repeats the raw message of the tool ✗.
+  reasonInDialog: {
+    'zh-Hans': '原因见弹窗',
+    en: 'The reason is in the dialog box.',
+  },
+} satisfies Record<string, Localised>;
 
 /**
  * **The link that carries the files** ✓.
@@ -43,6 +58,7 @@ export function useFileEndpoint(
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
+  const t = useT();
 
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
 
@@ -69,11 +85,17 @@ export function useFileEndpoint(
         if (disposed) return;
         // → **The failure is the page's own business** ✓ (the host said why ✓)
         setEndpoint(null);
-        setError(cause instanceof Error ? cause.message : String(cause));
+        // → **The inline line is the wording of the code** ✓ (localised ✓ ·
+        //   the pop-up carries the raw message alone ✓) — a code the table
+        //   does not name says where the reason lives ✓.
+        const envelope = envelopeOf(cause);
+        setError(
+          t(envelope.code === 'INTERNAL' ? strings.reasonInDialog : errorText(envelope.code)),
+        );
         setBusy(false);
         // → **And it goes to the one exit** ✓ (without it the failure would
         //   exist only in this line of the page ✗ → no code ✓ → no log ✓).
-        reportError?.(envelopeOf(cause));
+        reportError?.(envelope);
       });
     return () => {
       disposed = true;

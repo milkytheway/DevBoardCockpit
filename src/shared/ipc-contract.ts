@@ -19,6 +19,7 @@ export const IPC = {
   terminalClose: 'terminal:close',
   terminalData: 'terminal:data',
   terminalExit: 'terminal:exit',
+  terminalNotice: 'terminal:notice',
   filesList: 'files:list',
   filesPush: 'files:push',
   filesPull: 'files:pull',
@@ -105,6 +106,35 @@ export const IPC = {
   layoutGet: 'layout:get',
   /** Stores the layout (after a drag) */
   layoutSet: 'layout:set',
+  /**
+   * Resets the cells of the current connection to the default workbench
+   * (decision D15 ✓ — the seed, on demand).
+   *
+   * → The cells of other connections and of uninstalled cards are kept ✓ —
+   *   it is a reset of **this** board's workbench ✓, not of the book ✓.
+   */
+  layoutResetDefault: 'layout:reset-default',
+  /**
+   * Pauses the sampling **on purpose** ✓.
+   *
+   * → A serial line carries one thing at a time ✓ (AGENTS.md §6 ✓) → the
+   *   person who wants to open a terminal on the port the runtime samples
+   *   has to be able to let the sampling go ✓.
+   * → The board stays the current one ✓ (`profileId` is kept ✓) — the
+   *   resume picks the connections of the same board again ✓.
+   */
+  runtimePause: 'runtime:pause',
+  /**
+   * Resumes the sampling of the current board ✓.
+   *
+   * → The same code path as `devices:select` ✓ (the host picks the
+   *   connection ✓).
+   * → `exceptProfileId` — a connection the resume must not use ✓ (the
+   *   terminal the person just opened sits on it ✓ — a serial port carries
+   *   one thing at a time ✓). It is tried **last**, never silently another
+   *   board ✓.
+   */
+  runtimeResume: 'runtime:resume',
   /**
    * The shell theme (dark/light).
    *
@@ -248,10 +278,14 @@ export interface HostWorkflowRun {
  *
  * → Every kind is a different fault and the fixes differ completely —
  *   `ok`; `port-unopenable` (the serial port cannot be opened);
- *   `no-reply` (the board said nothing); `connection-dead` (not a single
- *   number came out — that means the connection never came up at all).
+ *   `no-reply` (the board said nothing); `connection-failed` (the connection
+ *   could not be opened, and it is not a serial port); `disk-failed`.
  * → "The board said nothing" and "cannot connect" are two different things
  *   and must not be merged in the wording.
+ * → The unreachable `connection-dead` kind was removed ✓ — nothing produced
+ *   it (the wizard wiring maps "not a single number came out" onto the
+ *   connection kinds ✓); a kind nobody produces is a branch the renderer
+ *   can never take ✗.
  */
 export interface WizardRunResult {
   /** Whether it worked */
@@ -261,7 +295,6 @@ export interface WizardRunResult {
     | 'ok'
     | 'port-unopenable'
     | 'no-reply'
-    | 'connection-dead'
     /**
      * **The connection could not be opened** ✓ — and it is **not** a serial
      * port ✓ (the ADB line has no port ✓).
@@ -300,7 +333,8 @@ export interface WizardRunResult {
    *   make a second, worse board next to the shipped one ✗).
    * → `reused`: the draft of an earlier run was there ✓ — not overwritten ✓.
    * → `new`: this run made the draft ✓.
-   * → The page says which one it was ✓ — the config-directory row alone cannot tell a pack
+   * → The page says which one it was ✓ — the config-directory row alone
+   *   cannot tell a pack
    *   that landed just now from one that was always there ✗.
    */
   packOrigin?: 'matched' | 'reused' | 'new';
@@ -339,11 +373,23 @@ export interface PermissionRow {
 export interface CardInstanceInfo {
   instanceId: string;
   cardId: string;
+  /** The display name of the manifest (the host can read it — the page shows it) */
+  name: string;
   /** The entry address of the card (`cockpit://card/<instance id>/<entry>`) */
   url: string;
   connectionId: string | null;
   /** Whether this card has missing capabilities (degraded) */
   degraded: boolean;
+  /**
+   * The read patterns of this card that the current board pack does not
+   * provide (`[]` when everything is provided, or when no board is
+   * connected — then it is not judged at all, never guessed).
+   *
+   * → Why the host carries it: only the host can read the board pack ✓ —
+   *   the card learns the same fact through `degradation()` ✓, and the page
+   *   can label the card **before** the card asks ✓.
+   */
+  unsupportedTags: string[];
   /**
    * The default size the card reports for itself (the `layout.w/h` of the
    * manifest).
@@ -448,6 +494,23 @@ export type IpcResult<T> = { ok: true; value: T } | { ok: false; error: AppError
  * When a method is added, register the channel name in the `IPC` object
  * above at the same time.
  */
+/**
+ * **What the host has to say about the link of a terminal** — by code, never
+ * as a sentence of the interface.
+ *
+ * → The host (main) speaks English technical sentences; the wording of the
+ *   interface lives in the renderer (one source of wording — a sentence
+ *   assembled in main in the language of the interface would be a second one).
+ * → So the serial line reports "the port opened and nothing came back" as a
+ *   code with parameters, and the interface writes its own sentence.
+ */
+export type TerminalNotice =
+  | {
+      /** The port opened, and nothing came back within `waitedMs` */
+      code: 'SILENT_PORT';
+      params: { port: string; waitedMs: string };
+    };
+
 export interface CockpitApi {
   terminalOpen(profileId: string): Promise<{ sessionId: string }>;
   terminalWrite(sessionId: string, data: string): void;
@@ -455,6 +518,8 @@ export interface CockpitApi {
   terminalClose(sessionId: string): Promise<void>;
   onTerminalData(cb: (sessionId: string, chunk: string) => void): () => void;
   onTerminalExit(cb: (sessionId: string, exitCode: number | null) => void): () => void;
+  /** What the host has to say about the link — the interface writes the sentence (see `TerminalNotice`) */
+  onTerminalNotice(cb: (sessionId: string, notice: TerminalNotice) => void): () => void;
   filesList(connectionId: string, remotePath: string): Promise<FileEntry[]>;
   filesPush(connectionId: string, localPath: string, remotePath: string): Promise<{ remotePath: string }>;
   filesPull(connectionId: string, remotePath: string, localPath: string): Promise<{ localPath: string }>;
@@ -512,6 +577,23 @@ export interface CockpitApi {
    * interval" are two different things.
    */
   tagsStatus(): Promise<RuntimeStatus>;
+  /**
+   * Pauses the sampling **on purpose** ✓ (a serial line carries one thing at
+   * a time ✓ — the terminal the person wants to open needs the port ✓).
+   *
+   * → The board stays the current one ✓ (`RuntimeStatus.profileId` is kept ✓
+   *   · the state becomes `paused` ✓).
+   */
+  runtimePause(): Promise<void>;
+  /**
+   * Resumes the sampling of the current board ✓ (the same code path as
+   * `devicesSelect` ✓ — the host picks the connection ✓).
+   *
+   * @param exceptProfileId a connection the resume must not use first (the
+   *   terminal the person just opened sits on it ✓) — it is tried last ✓,
+   *   never silently another board ✓. It throws when nothing works ✓.
+   */
+  runtimeResume(exceptProfileId?: string): Promise<void>;
   /** The installed cards */
   cardsList(): Promise<CardInstanceInfo[]>;
   /** A card instance has connected (main opens a session for it) */
@@ -522,6 +604,13 @@ export interface CockpitApi {
   layoutGet(): Promise<LayoutState>;
   /** Stores the layout */
   layoutSet(state: LayoutState): Promise<void>;
+  /**
+   * Resets the cells of the current connection to the default workbench
+   * (decision D15 ✓) and returns the state that was written.
+   *
+   * → The cells of other connections and of uninstalled cards are kept ✓.
+   */
+  layoutResetDefault(): Promise<LayoutState>;
   /**
    * The unified permission area (the settings page · implementation-layer
    * decision record ADR-D47).
@@ -699,6 +788,24 @@ export interface ConnectionInfo {
   current: boolean;
   /** Whether this board was added by the user and may be deleted. */
   deletable?: boolean;
+  /**
+   * Whether this is the fake board (**synthetic data** ✓ — AGENTS.md §8 ✓).
+   *
+   * → Every screen it appears on says so ✓ — the renderer cannot tell it
+   *   from the id alone without keeping a second copy of the fake profile
+   *   ids ✗ (one source: `hal/fake/profile.ts` ✓).
+   */
+  synthetic: boolean;
+  /**
+   * Where the connection points ✓ — serial → the port ("COM3" ✓) ·
+   * adb → the device serial ✓ · ssh → the host (user@host or host ✓) ·
+   * local and unknown → "" ✓.
+   *
+   * → The published profiles carry **placeholders** ✓ → the person has to
+   *   see what was actually detected ✓ (the computation lives in one place,
+   *   `connectionTarget` of `shared/layout.ts` ✓ — no second copy ✗).
+   */
+  target: string;
   capabilities: ConnectionCapabilities;
 }
 

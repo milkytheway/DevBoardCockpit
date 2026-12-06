@@ -43,6 +43,19 @@ import type { LayoutState, LayoutStateInput } from '../../shared/layout';
 export class LayoutStore {
   constructor(private readonly deps: { file: string; now: () => number }) {}
 
+  /**
+   * **Is the layout file there?**
+   *
+   * → This — and **not** "units is empty" — is the trigger of the default
+   *   workbench seed (decision D15 ✓): a user who deliberately removed every
+   *   card must not get them back ✓. "The file does not exist" happens
+   *   **once** per data directory ✓; "units is empty" happens every time the
+   *   person cleans their workbench ✗.
+   */
+  exists(): boolean {
+    return existsSync(this.deps.file);
+  }
+
   /** Reads the layout. **If it cannot be read the layout is empty** (no throw; v1/v2 files are still readable) */
   get(): LayoutState {
     const now = this.deps.now();
@@ -87,6 +100,28 @@ export class LayoutStore {
       return { ...unit, connectionId: to };
     });
     if (!changed) return;
+    this.set({ ...state, units, updatedAt: this.deps.now() });
+  }
+
+  /**
+   * **A new process takes the cells of the session before** ✓ → every cell
+   * follows `to` ✓, whatever connection it carried ✓.
+   *
+   * → `rebind` needs the connection that was left ✓ — and a new process does
+   *   not know it ✓: the session before ended on some connection ✓, and the
+   *   cells stayed on it ✓ → when the launch samples another connection of
+   *   the board ✓ (another channel ✓ · the board connects in another way ✓)
+   *   **no cell matched** ✗ → the work area of a returning person was empty
+   *   ✗ (measured on the real board on 2026-12-06 ✓).
+   * → This is what a switch by hand does too ✓: the cells follow the
+   *   connection that is sampled ✓. The positions do not move ✓.
+   */
+  follow(to: string): void {
+    const state = this.get();
+    if (state.units.every((unit) => unit.connectionId === to)) return;
+    const units = state.units.map((unit) =>
+      unit.connectionId === to ? unit : { ...unit, connectionId: to },
+    );
     this.set({ ...state, units, updatedAt: this.deps.now() });
   }
 }

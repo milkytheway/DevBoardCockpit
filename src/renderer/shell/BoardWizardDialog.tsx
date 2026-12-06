@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WizardRunResult } from '../../shared/ipc-contract';
 import type { BoardDetection } from '../../shared/board-setup';
 import type { AppErrorPayload } from '../../shared/errors';
@@ -9,6 +9,10 @@ import { WizardPage, type WizardRequest } from './pages/WizardPage';
 const strings = {
   title: { 'zh-Hans': '添加开发板', en: 'Add board' },
   close: { 'zh-Hans': '关闭', en: 'Close' },
+  // → **The close button of a running wizard does not lie** ✓ — it is
+  //   disabled ✓ and the tooltip says why ✓ (the elapsed time is on the
+  //   wait panel already ✓).
+  running: { 'zh-Hans': '正在添加开发板…', en: 'Adding the board…' },
 } satisfies Record<string, Localised>;
 
 /**
@@ -25,7 +29,8 @@ export function BoardWizardDialog({
 }: {
   run: (input: WizardRequest) => Promise<WizardRunResult>;
   detect?: () => Promise<BoardDetection>;
-  onInstalled?: () => void;
+  /** Carries the result of the run — the page forwards the payload of the success. */
+  onInstalled?: (result: WizardRunResult) => void;
   onClose: () => void;
   /** **The one exit** ✓ — the failure of the detection goes there ✓ */
   onError?: (envelope: AppErrorPayload) => void;
@@ -33,6 +38,20 @@ export function BoardWizardDialog({
   const t = useT();
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = 'board-wizard-title';
+  /**
+   * **While the wizard runs the dialog may not go away** ✓ — Escape, the
+   * overlay and the close button used to unmount it while the host kept
+   * running ✓ → the result had nowhere to go ✗ → every exit is locked until
+   * the run is over ✓ (the wait panel already shows the elapsed time ✓).
+   */
+  const [busy, setBusy] = useState(false);
+  const handleRun = useCallback(
+    (input: WizardRequest): Promise<WizardRunResult> => {
+      setBusy(true);
+      return run(input).finally(() => setBusy(false));
+    },
+    [run],
+  );
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -53,6 +72,8 @@ export function BoardWizardDialog({
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        // → The run is in flight ✓ → the dialog stays ✓.
+        if (busy) return;
         onClose();
         return;
       }
@@ -81,13 +102,13 @@ export function BoardWizardDialog({
       document.body.style.overflow = previousOverflow;
       opener?.focus();
     };
-  }, [onClose]);
+  }, [onClose, busy]);
 
   return (
     <div
       className="wizard-overlay"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && !busy) onClose();
       }}
     >
       <div
@@ -100,7 +121,6 @@ export function BoardWizardDialog({
       >
         <header className="wizard-dialog__head">
           <div>
-            <span className="wizard-dialog__eyebrow">DEVICE</span>
             <h2 id={titleId} className="wizard-dialog__title">
               {t(strings.title)}
             </h2>
@@ -109,7 +129,8 @@ export function BoardWizardDialog({
             type="button"
             className="icon-btn icon-btn--quiet"
             aria-label={t(strings.close)}
-            title={t(strings.close)}
+            title={t(busy ? strings.running : strings.close)}
+            disabled={busy}
             onClick={onClose}
           >
             <CloseIcon size={15} />
@@ -117,7 +138,7 @@ export function BoardWizardDialog({
         </header>
         <div className="wizard-dialog__body">
           <WizardPage
-            run={run}
+            run={handleRun}
             detect={detect}
             onInstalled={onInstalled}
             onClose={onClose}

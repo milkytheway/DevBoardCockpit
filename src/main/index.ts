@@ -12,6 +12,7 @@ import {
   type PermissionActor,
 } from '../shared/ipc-contract';
 import type { LayoutState } from '../shared/layout';
+import { connectionTarget } from '../shared/layout';
 import type { HostWorkflowRun } from '../shared/ipc-contract';
 import { AppError, makeError, toAppErrorPayload, isRetryable, type AppErrorPayload } from '../shared/errors';
 import { PRELOAD_FILE } from '../shared/build-layout';
@@ -49,7 +50,7 @@ import { prepareProfile, placeholderOf } from './board/prepare';
 import { removeUserBoard } from './board/remove';
 import { hostPortProbe, listHostPorts } from './board/ports';
 import { readSshRecords } from './board/ssh-records';
-import { tcpAddressProbe } from './board/detect';
+import { tcpAddressProbe, portStatesOf } from './board/detect';
 import { sshAuthenticates } from './hal/ssh';
 import {
   listAdbDevices,
@@ -62,6 +63,7 @@ import { persistProfile, removeLeftoverFakeProfiles } from './board/persist';
 import { parseBoardValues } from '../shared/board-setup';
 import { createCardWiring } from './cards/wiring';
 import { runWizardForHost } from './wizard/wiring';
+import { landAddedBoard } from './wizard/land';
 import { ActionAudit } from './actions/audit';
 import { invokeAction } from './actions/executor';
 import { McpServer } from './mcp/server';
@@ -367,6 +369,14 @@ const terminal = new TerminalManager({
   // → **A terminal that loses its link is not an invoke that fails** ✓ →
   //   without this the drop would exist only in a log nobody opens ✗.
   onError: reportFailure,
+  // → **A serial port carries one thing at a time** ✓ (AGENTS.md §6 ✓) →
+  //   the terminal on the profile the runtime is sampling right now is
+  //   refused before anything is opened ✓ (the pause exists exactly for
+  //   this ✓ — `runtime:pause` lets the port go ✓).
+  //   → **Only a running state counts** ✓ — a paused runtime holds no port ✓
+  //     (the close is awaited in `pause()` ✓) → the terminal opens ✓.
+  isSamplingProfile: (profileId) =>
+    runtime.status.state === 'running' && runtime.status.profileId === profileId,
 });
 
 // Pushes from the main process to the renderer
@@ -390,6 +400,82 @@ function broadcast(channel: string, ...args: unknown[]): void {
  */
 function notifyConnectionsChanged(reason: ConnectionsChangeReason): void {
   broadcast(IPC.connectionsChanged, reason);
+}
+
+/**
+ * **The default workbench, seeded once** (decision D15 ✓).
+ *
+ * → `cards.layoutSeedIfAbsent()` writes the seed **only when the layout file
+ *   does not exist** ✓ (once per data directory ✓ — a user who deliberately
+ *   removed every card keeps their empty workbench ✓).
+ * → Called at **every** point where the runtime ends up sampling a profile ✓:
+ *   the start-up ✓ · the board switch ✓ · the wizard's landing ✓ · the
+ *   resume ✓.
+ * → **When it seeded, the event goes out after the file is written** ✓ — the
+ *   renderer re-reads cards, connections and layout on that event ✓, and the
+ *   runtime's profile id changes **before** the seed is written ✓ → without
+ *   this event the renderer would keep the empty layout it read a moment
+ *   earlier ✗.
+ */
+function ensureLayoutSeeded(): void {
+  if (cards.layoutSeedIfAbsent()) {
+    notifyConnectionsChanged('runtime');
+  }
+}
+
+/**
+ * **Select a board** — the one function every "use this board" path calls ✓.
+ *
+ * → `devices:select` ✓ (the board picker ✓) · the wizard's landing ✓ (the
+ *   board the person just added becomes the board in use ✓) ·
+ *   `runtime:resume` ✓ (the sampling of the **current** board is restarted ✓).
+ * → The connection is the host's choice ✓ (`selectDevice` ✓) — it never
+ *   silently swaps in another board ✗ (a failure **throws**, like
+ *   `devicesSelect` always did ✓).
+ * → `avoidProfileIds` — connections to try **last** ✓ (a terminal the person
+ *   just opened sits on one of them ✓; a serial port carries one thing at a
+ *   time ✓).
+ * → When the connection changed, the cells of the work area are re-bound ✓
+ *   (otherwise the cards disappear from the main area ✗) and the event goes
+ *   out ✓; the seed runs in both cases ✓ (a fresh data directory seeds on
+ *   the reused path too ✓ — the first connect of the fake board, for one ✓).
+ */
+async function selectBoard(
+  deviceKey: string,
+  opts: { avoidProfileIds?: readonly string[] } = {},
+): Promise<void> {
+  // → **The board that was in use before the switch** ✓ (the cells are bound
+  //   to it ✓ — they have to be re-bound ✓).
+  const before = runtime.status.profileId ?? null;
+  const result = await selectDevice(listProfiles(), deviceKey, {
+    start: (profile) => runtime.start(profile),
+    currentProfileId: () => runtime.status.profileId ?? null,
+    // → **A paused runtime is not "already on it"** ✓ (picking the board
+    //   again means "sample again" ✓ — the resume goes through here ✓).
+    isPaused: () => runtime.status.state === 'paused',
+    ...(opts.avoidProfileIds === undefined ? {} : { avoidProfileIds: opts.avoidProfileIds }),
+  });
+  if (!result.ok) {
+    throw makeError(
+      result.reason === 'not_found' ? 'IPC_INVALID_PAYLOAD' : 'CONN_OPEN_FAILED',
+      result.detail,
+      { detail: { deviceKey } },
+    );
+  }
+  // → **The cells of the work area follow the board** ✓ (without it the
+  //   cards disappear from the main area ✓ — found on 2026-11-21 ✓).
+  const after = runtime.status.profileId ?? null;
+  if (before !== after) {
+    cards.layoutRebind(before, after);
+  }
+  // → **The seed is written before the renderer hears anything** ✓ (the
+  //   event re-reads the layout ✓).
+  ensureLayoutSeeded();
+  // → **Which connection is current changed** ✓ — a mutation point ✓ → the
+  //   event goes out ✓ (the picker marks the new board as the current one ✓).
+  if (before !== after) {
+    notifyConnectionsChanged('runtime');
+  }
 }
 
 /**
@@ -427,6 +513,9 @@ function reportFailure(payload: AppErrorPayload): void {
 }
 
 terminal.onData((sessionId, chunk) => broadcast(IPC.terminalData, sessionId, chunk));
+// → **What the host has to say about the link goes out by its code** ✓ — the
+//   interface writes the sentence (the wording lives in one place ✓).
+terminal.onNotice((sessionId, notice) => broadcast(IPC.terminalNotice, sessionId, notice));
 terminal.onExit((sessionId, exitCode) => broadcast(IPC.terminalExit, sessionId, exitCode));
 
 /**
@@ -848,6 +937,10 @@ const cards = createCardWiring({
   //   reach nobody ✗.
   onError: reportFailure,
   currentConnectionId: () => runtime.status.profileId ?? null,
+  // → **The view of the current board pack** ✓ (the seed candidates ✓ ·
+  //   `unsupportedTags` of the card list ✓ · the unsupported patterns of
+  //   `degradation()` ✓) — `null` = no board connected ✓ (nothing judged ✓).
+  packView: () => runtime.packView,
   connectionInfo: (connectionId) => {
     const profile = listProfiles().find((p) => p.id === connectionId);
     if (profile === undefined) return null;
@@ -1017,6 +1110,9 @@ handle(IPC.layoutSet, (state) => {
   cards.layoutSet(state as LayoutState);
   return undefined;
 });
+// → **The default workbench again, on demand** ✓ (decision D15 ✓) — the
+//   reset returns the state that was written ✓.
+handle(IPC.layoutResetDefault, () => cards.layoutResetDefault());
 /**
  * The unified permission area (settings page ✓ · implementation decision
  * record ADR-D47 ✓).
@@ -1076,10 +1172,32 @@ handle(IPC.wizardRun, async (input) => {
       detail: { source: 'generic', kind: result.kind },
     });
   } else {
+    // → **The board the person just added becomes the board in use** ✓ —
+    //   `result.boardId` is the `device_key` ✓ → the same "select board"
+    //   path as the picker ✓ (`selectBoard` ✓):
+    //   → Already current → nothing happens ✓ (the reuse branch of
+    //     `selectDevice` ✓ — no pointless reconnect ✓).
+    //   → The sampling cannot start on it → the person is told through the
+    //     **one exit** ✓ (`reportFailure` ✓) and the wizard still answers
+    //     "added" ✓ — the board **is** on the disk ✓ (a rejected invoke would
+    //     say "failed to start" about it ✗ → the wizard would be run again ✗
+    //     → the board would be added twice ✗ — see `wizard/land.ts` ✓).
+    if (result.boardId !== undefined) {
+      await landAddedBoard(result.boardId, {
+        selectBoard: (deviceKey) => selectBoard(deviceKey),
+        reportFailure,
+        toPayload: toAppErrorPayload,
+      });
+    }
+    // → **The default workbench is seeded once** ✓ (a first-use wizard run
+    //   is exactly the "no layout file yet" case ✓ — decision D15 ✓; when it
+    //   seeded, `ensureLayoutSeeded` announced it ✓).
+    ensureLayoutSeeded();
     // → **An installed board is a mutation of the connection list** ✓ (the
     //   wizard writes its own profile ✓) → the renderer hears about it ✓
     //   (finding N1 ✓ — the walkthrough only saw the list refresh because the
-    //   wizard happened to trigger it ✓).
+    //   wizard happened to trigger it ✓). **After** the board is selected and
+    //   the seed is written ✓ — the re-read then sees the final state ✓.
     notifyConnectionsChanged('wizard');
   }
   return result;
@@ -1161,7 +1279,13 @@ async function startTagRuntime(): Promise<void> {
   // → **In the "only" mode the fake board is what the person asked for** ✓ →
   //   it is the candidate then ✓ (and the only one ✓).
   const exclude = FAKE_MODE === 'only' ? [] : [...fakeIds];
-  const candidates = pickCandidates(listProfiles(), { exclude });
+  // → **A connection that carries an open terminal is tried last** ✓ (a
+  //   serial port carries one thing at a time ✓ → that candidate cannot be
+  //   opened anyway ✓ → the early rounds go to the ones that may work ✓).
+  const candidates = pickCandidates(listProfiles(), {
+    exclude,
+    last: terminal.liveProfileIds(),
+  });
   if (candidates.length === 0) {
     // No connection with a board pack: the panels will show 'no connection with a board pack'
     return;
@@ -1176,6 +1300,11 @@ async function startTagRuntime(): Promise<void> {
   if (afterProfileId !== null && afterProfileId !== beforeProfileId) {
     notifyConnectionsChanged('runtime');
   }
+  // → **The default workbench is seeded once the runtime samples** ✓ (the
+  //   first connect gives a laid-out workbench ✓ — decision D15 ✓; the event
+  //   goes out from inside `ensureLayoutSeeded` ✓ **after** the file is
+  //   written ✓).
+  ensureLayoutSeeded();
   // Rescan the cards once after connecting (or after the tries are over) ✓
   // (fixed 2026-11-19 ✓)
   //
@@ -1272,11 +1401,15 @@ handle(IPC.boardDetect, async () => {
 
   // → The ports of this machine ✓ (the native module may be missing ✓ → then
   //   there are simply no ports to offer ✓).
-  let ports: { path: string; answered: boolean }[] = [];
+  // → **All three truths travel** ✓ (answered ✓ · silent ✓ · busy ✓ — the
+  //   handler used to keep only the answering ones ✗ → a busy port (held by
+  //   this application's own sampling ✓ or by another program ✓) looked like
+  //   a port that does not exist ✗ — the pure mapping is `portStatesOf` ✓).
+  let ports: { path: string; state: 'answered' | 'silent' | 'busy' }[] = [];
   try {
     const all = await listHostPorts();
-    const { answering } = await probeSerialPorts(all, 1500000, hostPortProbe, 600);
-    ports = all.map((port) => ({ path: port.path, answered: answering.includes(port.path) }));
+    const probing = await probeSerialPorts(all, 1500000, hostPortProbe, 600);
+    ports = portStatesOf(all, probing);
   } catch (err) {
     console.warn(`[board] the serial ports cannot be listed: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -1337,6 +1470,15 @@ handle(IPC.connectionsList, () => {
       deviceKey: key,
       current: runtime.status.profileId === p.id,
       deletable: !builtinKeys.has(key) && !fakeIds.has(p.id),
+      // → **The fake board says what it is** ✓ (synthetic data ✓ — AGENTS.md
+      //   §8 ✓) → the renderer labels every screen it appears on ✓ (one
+      //   source: `fakeProfileIds` ✓ — no second literal of the id ✗).
+      synthetic: fakeIds.has(p.id),
+      // → **Where the connection points** ✓ (serial → the port ✓ · adb → the
+      //   serial ✓ · ssh → the host ✓ · local → "" ✓) — the published
+      //   profiles carry placeholders ✓ → the person sees what was actually
+      //   detected ✓ (one computation: `connectionTarget` ✓).
+      target: connectionTarget(p.transport, p.options),
       capabilities: capabilitiesFor(p),
     };
   });
@@ -1390,30 +1532,57 @@ handle(IPC.devicesDelete, (deviceKey) => {
  *   readings ✗).
  */
 handle(IPC.devicesSelect, async (deviceKey) => {
-  const key = String(deviceKey);
-  // → **The board that was in use before the switch** ✓ (the cells are bound
-  //   to it ✓ — they have to be re-bound ✓).
-  const before = runtime.status.profileId ?? null;
-  const result = await selectDevice(listProfiles(), key, {
-    start: (profile) => runtime.start(profile),
-    currentProfileId: () => runtime.status.profileId ?? null,
+  // → **The one "use this board" path** ✓ (the connection is the host's
+  //   choice ✓ · a failure throws ✓ · the cells follow ✓ · the event goes
+  //   out ✓ — see `selectBoard` ✓).
+  await selectBoard(String(deviceKey));
+});
+
+/**
+ * **The sampling pauses on purpose** ✓ (a serial line carries one thing at a
+ * time ✓ — the terminal the person wants to open needs the port ✓).
+ *
+ * → `runtime.pause()` keeps the board ✓ (`profileId` stays ✓ · the state
+ *   becomes `paused` ✓) and closes the connection ✓.
+ * → **The pause is a mutation of what the connection list says** ✓ (the
+ *   current connection is no longer sampled ✓) → the event goes out ✓.
+ */
+handle(IPC.runtimePause, async () => {
+  await runtime.pause();
+  notifyConnectionsChanged('runtime');
+  return undefined;
+});
+
+/**
+ * **The sampling of the current board is restarted** ✓ — through the **same
+ * code path as `devicesSelect`** ✓ (the host picks the connection ✓ · a
+ * failure throws ✓ · the seed ✓ · the event ✓).
+ *
+ * → `exceptProfileId` (when given) is tried **last** ✓ — the terminal the
+ *   person just opened sits on it ✓ (a serial port carries one thing at a
+ *   time ✓) → the resume prefers every other connection of the same board ✓.
+ * → **Connections that carry an open terminal session are also tried last**
+ *   ✓ (the runtime cannot open them anyway ✓) — the same rule as the
+ *   start-up ✓.
+ * → Nothing works → it throws ✓ (never silently staying paused ✗ — the
+ *   person clicked "resume" and has to see why it did not ✓).
+ */
+handle(IPC.runtimeResume, async (exceptProfileId) => {
+  const deviceKey = runtime.currentDeviceKey;
+  if (deviceKey === undefined) {
+    throw makeError('IPC_INVALID_PAYLOAD', 'no board is current — there is nothing to resume');
+  }
+  const except =
+    typeof exceptProfileId === 'string' && exceptProfileId.length > 0 ? exceptProfileId : null;
+  await selectBoard(deviceKey, {
+    avoidProfileIds: [
+      ...(except === null ? [] : [except]),
+      // → **The profiles with an open terminal session** ✓ (the same rule as
+      //   the start-up candidate order ✓).
+      ...terminal.liveProfileIds(),
+    ],
   });
-  if (!result.ok) {
-    throw makeError(
-      result.reason === 'not_found' ? 'IPC_INVALID_PAYLOAD' : 'CONN_OPEN_FAILED',
-      result.detail,
-      { detail: { deviceKey: key } },
-    );
-  }
-  // → **The cells of the work area follow the board** ✓ (without it the
-  //   cards disappear from the main area ✓ — found on 2026-11-21 ✓).
-  const after = runtime.status.profileId ?? null;
-  if (before !== after) {
-    cards.layoutRebind(before, after);
-    // → **Which connection is current changed** ✓ — a mutation point ✓ → the
-    //   event goes out ✓ (the picker marks the new board as the current one ✓).
-    notifyConnectionsChanged('runtime');
-  }
+  return undefined;
 });
 
 handle(IPC.filesEndpoint, async () => {

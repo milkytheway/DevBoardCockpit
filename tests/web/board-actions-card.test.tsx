@@ -1,4 +1,3 @@
-// The judgments pin the 'zh-Hans' locale: the Chinese sentences below are asserted on purpose.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -12,14 +11,14 @@ import { join, resolve } from 'node:path';
  *   `cards/`), so nothing runs it.
  * → The third invariant (AGENTS.md §1): the interface reports the board's
  *   real state, not the state the application believes it set. The LED switch
- *   used to claim "off" from the first frame although nobody had read the LED
- *   (finding N30) — a state the card invented.
+ *   used to show the off state from the first frame although nobody had read
+ *   the LED (finding N30) — a state the card invented.
  *
  * ── Three judgments ──
  *
  * | # | Judgment | Why |
  * |---|---|---|
- * | 1 | A fresh card shows an unknown state ("—") and claims nothing via aria-checked | a switch that never read the board may not claim a state |
+ * | 1 | A fresh card shows an unknown state ("—") and claims nothing via aria-checked | a switch that never read the board may not claim off |
  * | 2 | Only a write the host verified by readback may set a state | `led.set` of the shipped pack reads the brightness back (profiles/boards/rk3588-atk §led.set) |
  * | 3 | A failed or unconfirmed write leaves the state unknown | "sent but not confirmed" is not a board state |
  *
@@ -27,6 +26,10 @@ import { join, resolve } from 'node:path';
  * "optional", so the card must not subscribe to a tag the shipped pack
  * does not provide — that would degrade the card, see
  * tests/unit/cards/builtin-cards-invoke.test.ts.)
+ *
+ * The language of these assertions: the card protocol carries no locale, a
+ * card is one document in one language ('zh-Hans'), so the Chinese interface
+ * strings are quoted on purpose.
  */
 const REPO_ROOT = resolve(__dirname, '../..');
 const CARD_DIR = join(REPO_ROOT, 'cards', 'board-actions');
@@ -117,7 +120,7 @@ async function flush(): Promise<void> {
 }
 
 describe('The "board actions" card', () => {
-  it('a fresh card shows an unknown LED state and **claims nothing** (it does not say 「关」)', async () => {
+  it('a fresh card shows an unknown LED state and **claims nothing** (it claims neither on nor off)', async () => {
     installCockpit();
     await loadCard();
     expect(document.getElementById('led-text')?.textContent).toBe('—');
@@ -126,7 +129,7 @@ describe('The "board actions" card', () => {
     expect(led?.hasAttribute('aria-checked')).toBe(false);
   });
 
-  it('a write the host **verified by readback** may claim a state (开, then 关)', async () => {
+  it('a write the host **verified by readback** may claim a state (on, then off)', async () => {
     const host = installCockpit({ ok: true, verified: true });
     await loadCard();
     const led = document.getElementById('led') as HTMLElement;
@@ -165,5 +168,54 @@ describe('The "board actions" card', () => {
     expect(host.invokes[0]?.id).toBe('led.set');
     expect(document.getElementById('led-text')?.textContent).toBe('—');
     expect(led.hasAttribute('aria-checked')).toBe(false);
+  });
+
+  it('a **permanent ok:false is not retried** — only not_connected is (the card used to spin on every failure)', async () => {
+    vi.useFakeTimers();
+    try {
+      let attempts = 0;
+      (window as unknown as { cockpit: unknown }).cockpit = {
+        tags: {
+          subscribe: async () => {
+            attempts += 1;
+            return { ok: false, reason: 'not_found' };
+          },
+          subscribePattern: async () => ({ ok: false, reason: 'not_found' }),
+        },
+      };
+      await loadCard();
+      await flush();
+      // One attempt per subscribed tag (backlight + governor), no more
+      expect(attempts).toBe(2);
+      // A permanent answer does not change by retrying: a full second brings no new attempt
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(attempts).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('**not_connected keeps retrying** (the link may come back)', async () => {
+    vi.useFakeTimers();
+    try {
+      let attempts = 0;
+      (window as unknown as { cockpit: unknown }).cockpit = {
+        tags: {
+          subscribe: async () => {
+            attempts += 1;
+            return { ok: false, reason: 'not_connected' };
+          },
+          subscribePattern: async () => ({ ok: false, reason: 'not_connected' }),
+        },
+      };
+      await loadCard();
+      await flush();
+      expect(attempts).toBe(2);
+      await vi.advanceTimersByTimeAsync(1000);
+      // Two tags × ~6 retries in one second — the retry loop is alive
+      expect(attempts).toBeGreaterThan(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -28,7 +28,8 @@ body {
 .temp__main {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
 }
 
 .temp__main .cockpit-value {
@@ -45,10 +46,13 @@ body {
   color: var(--cockpit-text-dim);
 }
 
+/* The caption sits on its own line under the value and never breaks inside a
+   word (it used to wrap as 「SoC 温 / 度」 at the declared size). */
 .temp__main .cockpit-label {
-  margin-left: auto;
+  flex-basis: 100%;
   font-size: 10px;
   color: var(--cockpit-text-faint);
+  white-space: nowrap;
 }
 
 .temp__rows {

@@ -32,15 +32,16 @@ body {
   gap: 4px;
 }
 
+/* The model is this card's whole content: it wraps onto two lines instead of
+   being cut to 「ATK-DLRK358…」 (the full string stays in the title). */
 .board__model {
   font-family: var(--cockpit-font-mono);
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 600;
   letter-spacing: -0.02em;
+  line-height: 1.2;
   color: var(--cockpit-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .board__main .cockpit-label {

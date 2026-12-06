@@ -13,7 +13,7 @@ import {
 import { CardGlyph } from './CardGlyph';
 import { cardToneVar } from './cards';
 import type { SecondaryGroup, SecondaryItem } from './nav';
-import { pick, useLocale, useT, type Localised } from './i18n';
+import { interpolate, pick, useLocale, useT, type Localised } from './i18n';
 
 const STORAGE_KEY = 'devboard.collapsedSections';
 
@@ -62,6 +62,12 @@ const strings = {
   close: { 'zh-Hans': '关闭 {name}', en: 'Close {name}' },
   closeSession: { 'zh-Hans': '关闭会话', en: 'Close the session' },
   pageOptions: { 'zh-Hans': '页面选项', en: 'Page options' },
+  /** **The fit mark** — a mark, not a gate (SPEC-D3 ✓): the row stays placeable ✓. */
+  notOnBoard: { 'zh-Hans': '板子不提供', en: 'Not on this board' },
+  notOnBoardTitle: {
+    'zh-Hans': '这块板不提供：{tags}。放上去，对应的读数会写「不提供」。',
+    en: 'Not on this board: {tags}. Place it anyway; its readings will say "not provided".',
+  },
 };
 
 export function Secondary({
@@ -155,6 +161,13 @@ export function Secondary({
                             // **A stable e2e hook** (not a class name — the shell's DOM may be replaced wholesale)
                             data-cockpit-card-id={item.cardId}
                             data-cockpit-session-id={item.sessionId}
+                            // **A card row names itself and its id** — the id
+                            // is how an agent refers to the card.
+                            title={
+                              item.cardId !== undefined
+                                ? `${pick(item.label, locale)} · ${item.cardId}`
+                                : undefined
+                            }
                             onClick={item.onSelect}
                             style={cardToneStyle(item)}
                           >
@@ -170,15 +183,40 @@ export function Secondary({
                                 <span className="secondary__label">
                                   {pick(item.label, locale)}
                                 </span>
+                                {item.state ? (
+                                  // **A state chip, not a selection** ✓ —
+                                  // the existing warn/muted chips ✓.
+                                  <span
+                                    className={`state-chip state-chip--${item.state.tone}`}
+                                    title={
+                                      item.state.title === undefined
+                                        ? undefined
+                                        : pick(item.state.title, locale)
+                                    }
+                                  >
+                                    {pick(item.state.label, locale)}
+                                  </span>
+                                ) : null}
                               </span>
-                              {item.hint ? (
+                              {item.hint || item.placed ? (
                                 <span className="secondary__hint">
                                   {item.placed ? (
                                     <span className="secondary__placed">
                                       {t(strings.workArea)}
                                     </span>
                                   ) : null}
-                                  {pick(item.hint, locale)}
+                                  {item.hint ? pick(item.hint, locale) : null}
+                                </span>
+                              ) : null}
+                              {item.unsupportedTags !== undefined &&
+                              item.unsupportedTags.length > 0 ? (
+                                <span
+                                  className="state-chip state-chip--muted"
+                                  title={interpolate(pick(strings.notOnBoardTitle, locale), {
+                                    tags: item.unsupportedTags.join(', '),
+                                  })}
+                                >
+                                  {t(strings.notOnBoard)}
                                 </span>
                               ) : null}
                             </span>
@@ -220,6 +258,36 @@ export function Secondary({
                             >
                               ✕
                             </button>
+                          ) : null}
+                          {item.actions !== undefined && item.actions.length > 0 ? (
+                            // **A sibling after the row button** (`visual.css`):
+                            // the row wraps, and the actions stand under it.
+                            // (It used to be an item with a `100 %` basis in a
+                            // line that could not wrap → the row was squeezed
+                            // away and the buttons were drawn on top of its
+                            // chip — the real board, 2026-12-06.)
+                            <div className="secondary__item-actions">
+                              {item.actions.map((action) => (
+                                <button
+                                  key={action.id}
+                                  type="button"
+                                  className="btn btn--ghost btn--sm"
+                                  title={
+                                    action.title === undefined
+                                      ? undefined
+                                      : pick(action.title, locale)
+                                  }
+                                  // **Outside the row button**: an action must
+                                  // not select the row as well ✓.
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    void action.run();
+                                  }}
+                                >
+                                  {pick(action.label, locale)}
+                                </button>
+                              ))}
+                            </div>
                           ) : null}
                     </li>
                   ))}

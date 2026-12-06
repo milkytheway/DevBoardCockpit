@@ -19,6 +19,10 @@ import { join, resolve } from 'node:path';
  * | 1 | All 26 sections are there (the second chapter of the manual) | one missing is one piece of hardware missing |
  * | 2 | It recognises whether this is the board of the manual | the list does not apply to another board → it has to say so, instead of pretending to apply |
  * | 3 | A live reading distinguishes "cannot be read" from "no value" | `unavailable` is not 0 (the five states of the contract) |
+ *
+ * The language of these assertions: the card protocol carries no locale, a
+ * card is one document in one language ('zh-Hans'), so the Chinese interface
+ * strings are quoted on purpose.
  */
 const REPO_ROOT = resolve(__dirname, '../..');
 const CARD_DIR = join(REPO_ROOT, 'cards', 'board-hardware');
@@ -109,7 +113,8 @@ describe('The "board hardware" card', () => {
     await loadCard();
     const lives = [...document.querySelectorAll('.hw__live')];
     expect(lives.length).toBe(2);
-    expect(lives.map((el) => el.textContent)).toContain('42°C');
+    // number, space, unit (「42 °C」, not 「42°C」)
+    expect(lives.map((el) => el.textContent)).toContain('42 °C');
     expect(lives.map((el) => el.textContent)).toContain('17%');
   });
 
@@ -120,6 +125,10 @@ describe('The "board hardware" card', () => {
     });
     await loadCard();
     const lives = [...document.querySelectorAll('.hw__live')];
-    expect(lives.map((el) => el.textContent).join(' ')).toMatch(/读不到/);
+    // The one vocabulary of the reading cards: unavailable → the cannot-read
+    // value, and the title names the reading (the wording is asserted below).
+    const temp = lives.find((el) => el.getAttribute('data-tag') === 'temp.soc');
+    expect(temp?.textContent).toBe('不可用');
+    expect(temp?.getAttribute('title')).toBe('这块板上读不到主芯片温度');
   });
 });

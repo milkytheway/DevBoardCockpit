@@ -24,6 +24,11 @@ const strings = {
   cardLibrary: { 'zh-Hans': '卡片库', en: 'Card library' },
   emptyTitle: { 'zh-Hans': '还没有卡片', en: 'No cards yet' },
   openLibrary: { 'zh-Hans': '打开卡片库', en: 'Open the card library' },
+  resetDefault: { 'zh-Hans': '摆好默认卡片', en: 'Set up the default cards' },
+  resetDefaultTitle: {
+    'zh-Hans': '把默认的读数卡片摆到工作台上',
+    en: 'Place the default reading cards on the workbench',
+  },
 } satisfies Record<string, Localised>;
 
 /**
@@ -53,6 +58,8 @@ export function WorkbenchPage({
   onOpenLibrary,
   onDensity,
   onRefreshCards,
+  onResetDefault,
+  showResetDefault,
 }: {
   /** The cards placed in the main area. */
   cards: CardInstanceInfo[];
@@ -69,6 +76,14 @@ export function WorkbenchPage({
   onOpenLibrary: () => void;
   onDensity: (density: ViewDensity) => void;
   onRefreshCards: () => void;
+  /** **Asks the host to place the default cards** (`layoutResetDefault` ✓). */
+  onResetDefault: () => void;
+  /**
+   * **Hidden when the board is connected and none of the default reading
+   * cards is supported** (every default card would only say "not provided");
+   * shown with no board connected.
+   */
+  showResetDefault: boolean;
 }): JSX.Element {
   const t = useT();
   return (
@@ -122,7 +137,24 @@ export function WorkbenchPage({
           </div>
           <h2>{t(strings.emptyTitle)}</h2>
           <div className="workbench-empty__actions">
-            <button type="button" className="btn btn--primary" onClick={onOpenLibrary}>
+            {showResetDefault ? (
+              // **The default one, one click away** ✓ — the failure of the
+              // reset goes through the one exit ✓ (the caller reports it ✓).
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={onResetDefault}
+                title={t(strings.resetDefaultTitle)}
+              >
+                <GridIcon size={15} />
+                {t(strings.resetDefault)}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={`btn btn--sm${showResetDefault ? ' btn--ghost' : ' btn--primary'}`}
+              onClick={onOpenLibrary}
+            >
               <LayersIcon size={15} />
               {t(strings.openLibrary)}
             </button>

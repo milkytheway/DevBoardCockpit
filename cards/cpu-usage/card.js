@@ -84,12 +84,77 @@ function ageText(at) {
   return seconds <= 0 ? '刚刚' : `${seconds}s 前`;
 }
 
+/* ── 一张五态词汇表（contract spec/01 §2；读数卡共用同一套话）────────
+   还没采到（pending）  值「…」            注「等待第一次采样」
+   板型包不提供         值「不提供」        注「这块板不提供<读数名>」
+   读不到（资源不在）   值「不可用」        注「这块板上读不到<读数名>」
+   过时                值照旧（过时样式）   注「数据是 <n> 秒前的」
+   读取失败、有旧值     值照旧（错误样式）   注「读取失败 · 显示的是 <n> 秒前的值」
+   读取失败、无旧值     值「—」             注「读取失败」
+   正常                值照旧              注「采样 <age> 前」 */
+
+function matchesPattern(pattern, tag) {
+  const ps = pattern.split('.');
+  const ns = tag.split('.');
+  return ps.length === ns.length && ps.every((p, i) => p === '*' || p === ns[i]);
+}
+
+/**
+ * 这块板的板型包不提供哪些读数（contract spec/03 §7.2）：卡片启动时问一次。
+ * 旧宿主没有这个方法（或它失败）就当没有缺失 —— 等待句不因此变成谎话。
+ */
+const notProvided = new Set();
+
+function readDegradation(names, onMissing) {
+  if (typeof cockpit.degradation !== 'function') return;
+  Promise.resolve()
+    .then(() => cockpit.degradation())
+    .then((entries) => {
+      if (!Array.isArray(entries)) return;
+      for (const entry of entries) {
+        if (!entry || typeof entry.tag !== 'string') continue;
+        if (names.some((name) => name === entry.tag || matchesPattern(name, entry.tag))) {
+          notProvided.add(entry.tag);
+        }
+      }
+      if (notProvided.size > 0) onMissing();
+    })
+    .catch(() => undefined);
+}
+
+function isNotProvided(name) {
+  for (const pattern of notProvided) {
+    if (pattern === name || matchesPattern(pattern, name)) return true;
+  }
+  return false;
+}
+
+/** 上一次真正读到的值的时刻（error 的「显示的是 <n> 秒前的值」用它） */
+const lastValueAt = new Map();
+
+function staleText(at) {
+  const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
+  return seconds <= 0 ? '数据是 刚刚的' : `数据是 ${seconds} 秒前的`;
+}
+
+function errorPrevText(at) {
+  const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
+  return seconds <= 0 ? '读取失败 · 显示的是 刚刚的值' : `读取失败 · 显示的是 ${seconds} 秒前的值`;
+}
+
 function noteFor(reading) {
   const status = statusOf(reading);
-  if (status === 'unavailable') return '这块板不提供 CPU 占用率';
+  if (reading === undefined && isNotProvided('cpu.usage')) return '这块板不提供 CPU 占用';
+  if (status === 'unavailable') return '这块板上读不到 CPU 占用';
   if (status === 'pending') return '等待第一次采样';
-  if (status === 'error') return '读取失败';
-  if (status === 'stale') return `采样已过时 · ${ageText(reading.at)}`;
+  if (status === 'error') {
+    // 屏上有旧值才说「显示的是…的值」；没有旧值就是一句「读取失败」
+    const number = typeof reading?.value === 'number' ? reading.value : lastGood;
+    if (number === null || number === undefined) return '读取失败';
+    const at = lastValueAt.get('cpu.usage') ?? (typeof reading?.at === 'number' ? reading.at : Date.now());
+    return errorPrevText(at);
+  }
+  if (status === 'stale') return staleText(reading.at);
   return `采样 ${ageText(reading.at)} · 每核分布`;
 }
 
@@ -100,6 +165,11 @@ function setValue(reading) {
   valueEl.className = 'cockpit-value';
   valueEl.textContent = '—';
 
+  if (reading === undefined && isNotProvided('cpu.usage')) {
+    valueEl.className = 'cockpit-unavailable';
+    valueEl.textContent = '不提供';
+    return;
+  }
   if (status === 'unavailable') {
     valueEl.className = 'cockpit-unavailable';
     valueEl.textContent = '不可用';
@@ -182,7 +252,7 @@ function renderGroups() {
 
       const caption = document.createElement('span');
       caption.className = 'cpu__bar-value';
-      caption.textContent = reading && typeof reading.value === 'number' ? `${Math.round(percent)}` : '—';
+      caption.textContent = reading && typeof reading.value === 'number' ? `${Math.round(percent)}%` : '—';
 
       column.append(track, caption);
       bars.append(column);
@@ -211,9 +281,20 @@ subscribeWithRetry('pattern', CORE_CLUSTER_PATTERN, (reading) => {
   update();
 });
 subscribeWithRetry('name', 'cpu.usage', (reading) => {
+  if (
+    reading &&
+    reading.status === 'ok' &&
+    reading.value !== null &&
+    reading.value !== undefined &&
+    typeof reading.at === 'number'
+  ) {
+    lastValueAt.set('cpu.usage', reading.at);
+  }
   readings.set('cpu.usage', reading);
   update();
 });
+
+readDegradation(['cpu.usage'], update);
 
 setInterval(() => {
   const reading = readings.get('cpu.usage');

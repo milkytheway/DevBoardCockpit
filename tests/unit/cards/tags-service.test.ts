@@ -132,6 +132,53 @@ describe('the read side · the permission filter', () => {
     expect(degraded.length).toBeGreaterThan(0);
     expect(degraded.some((d) => d.tag === 'npu.usage')).toBe(true);
   });
+
+  /* ── The unsupported read patterns (the pack does not have the tag at all) ──
+     The host tells the card which of its patterns the current board pack does
+     not provide — `{tag, reason:'not_found', detail}` per pattern, next to the
+     unavailable readings. The list is derived from the card's own
+     `permissions.read`, and the permission filter still applies. */
+  it('**a pattern the pack does not provide is listed as not_found** (the shape is stable)', () => {
+    const svc = new TagsService(
+      { read: ['cpu.usage', 'temp.soc'], write: [] },
+      {
+        readings: () => [],
+        subscribe: () => () => undefined,
+        now: () => 1000,
+        unsupported: () => ['temp.soc'],
+      },
+    );
+    expect(svc.degradation()).toEqual([
+      { tag: 'temp.soc', reason: 'not_found', detail: 'the board pack does not provide this tag' },
+    ]);
+  });
+
+  it('**a card whose every pattern is provided lists nothing extra**', () => {
+    const svc = new TagsService(
+      { read: ['cpu.usage'], write: [] },
+      {
+        readings: () => READINGS,
+        subscribe: () => () => undefined,
+        now: () => 1000,
+        unsupported: () => [],
+      },
+    );
+    expect(svc.degradation()).toEqual([]);
+  });
+
+  it('**the permission filter still applies to the unsupported list** (a card must not learn about tags it has no permission for)', () => {
+    const svc = new TagsService(
+      // The card may read `cpu.usage` only — `temp.soc` is not its pattern
+      { read: ['cpu.usage'], write: [] },
+      {
+        readings: () => [],
+        subscribe: () => () => undefined,
+        now: () => 1000,
+        unsupported: () => ['temp.soc'],
+      },
+    );
+    expect(svc.degradation()).toEqual([]);
+  });
 });
 
 describe('the card session · the dispatch and the authorisation', () => {

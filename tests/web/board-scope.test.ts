@@ -35,6 +35,8 @@ function connection(
     boardPack,
     deviceKey,
     current,
+    synthetic: false,
+    target: '',
     capabilities: { exec: true, pty: false, files: false, exitCode: true },
   };
 }

@@ -13,6 +13,13 @@ export interface Command {
   label: Localised;
   hint?: Localised;
   shortcut?: string;
+  /**
+   * When set, running the command **asks first**: the palette shows this
+   * sentence with a restore/cancel pair and runs only on restore (the
+   * restore of the default layout loses the dragged positions — an action
+   * that cannot be undone asks before it acts).
+   */
+  confirm?: Localised;
   run: () => void;
 }
 
@@ -23,6 +30,8 @@ const strings = {
   search: { 'zh-Hans': '命令搜索', en: 'Command search' },
   close: { 'zh-Hans': '关闭命令面板', en: 'Close the command palette' },
   noMatch: { 'zh-Hans': '没有匹配的命令', en: 'No matching command' },
+  confirmRun: { 'zh-Hans': '恢复', en: 'Restore' },
+  cancel: { 'zh-Hans': '取消', en: 'Cancel' },
 } satisfies Record<string, Localised>;
 
 export function CommandPalette({
@@ -36,6 +45,7 @@ export function CommandPalette({
 }): JSX.Element | null {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
+  const [confirming, setConfirming] = useState<Command | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const t = useT();
   const locale = useLocale();
@@ -44,9 +54,25 @@ export function CommandPalette({
     if (!open) return;
     setQuery('');
     setIndex(0);
+    setConfirming(null);
     const id = window.setTimeout(() => inputRef.current?.focus(), 20);
     return () => window.clearTimeout(id);
   }, [open]);
+
+  // **Escape closes the confirm** — back to the list (the palette itself
+  // stays open); the input's own Escape closes the palette.
+  useEffect(() => {
+    if (!open || confirming === null) return undefined;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setConfirming(null);
+        inputRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, confirming]);
 
   if (!open) return null;
 
@@ -60,6 +86,12 @@ export function CommandPalette({
 
   const execute = (command: Command | undefined): void => {
     if (!command) return;
+    if (command.confirm !== undefined) {
+      // **An action that cannot be undone asks first** — the command does
+      // not run until the restore button is pressed.
+      setConfirming(command);
+      return;
+    }
     runClose(command.run);
   };
 
@@ -77,6 +109,42 @@ export function CommandPalette({
         aria-label={t(strings.palette)}
         onMouseDown={(event) => event.stopPropagation()}
       >
+        {confirming !== null ? (
+          // **The confirm, in the palette's own modal style** — the sentence
+          // the shell wrote, and the two answers.
+          <div
+            className="palette__confirm"
+            role="alertdialog"
+            aria-modal="true"
+            aria-label={pick(confirming.label, locale)}
+          >
+            <p className="palette__confirm-text">{pick(confirming.confirm, locale)}</p>
+            <div className="palette__confirm-actions">
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => {
+                  setConfirming(null);
+                  inputRef.current?.focus();
+                }}
+              >
+                {t(strings.cancel)}
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary btn--sm"
+                onClick={() => {
+                  const run = confirming.run;
+                  setConfirming(null);
+                  runClose(run);
+                }}
+              >
+                {t(strings.confirmRun)}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
         <div className="palette__input">
           <SearchIcon size={15} />
           <input
@@ -130,6 +198,8 @@ export function CommandPalette({
             <li className="palette__empty">{t(strings.noMatch)}</li>
           ) : null}
         </ul>
+          </>
+        )}
       </div>
     </div>
   );

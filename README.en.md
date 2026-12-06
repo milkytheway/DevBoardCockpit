@@ -8,8 +8,8 @@ A Windows desktop workbench for embedded Linux boards. It connects a board over 
 
 ## Core capabilities
 
-- **Standard runtime metrics**: CPU, cores, memory, GPU/NPU, temperature and frequency use consistent names and states for healthy, stale, unavailable, error and awaiting-sample conditions.
-- **Composable workbench**: live data, device controls and task entry points are organised as cards with grouping, pinning, drag-and-drop layout, resizing and hot reload.
+- **Standard runtime metrics**: CPU, cores, memory, GPU/NPU, temperature and frequency use consistent names and states for healthy, stale, unavailable, error and awaiting-sample conditions. Cards name every state as it is: a reading the board pack does not provide says so, and a reading that cannot be read or failed says how old the value on screen is.
+- **Composable workbench**: live data, device controls and task entry points are organised as cards with grouping, pinning, drag-and-drop layout, resizing and hot reload. The first time a board is connected, the reading cards it provides are laid out by themselves; the layout is yours from then on, and the default can be restored from the command palette.
 - **End-to-end development tasks**: terminal access, file transfer, compilation, upload, execution, board health checks, network tests and storage benchmarks.
 - **Multiple transports**: ADB, serial and SSH, with automatic selection of a working link for the current board.
 - **ADB ships with the application**: the installer carries its own adb, so no external Platform-Tools is required; a configured adb that cannot be run falls back to the bundled one.

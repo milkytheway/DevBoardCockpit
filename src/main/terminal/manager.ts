@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { makeError, toAppErrorPayload, type ErrorReporter } from '../../shared/errors';
+import type { TerminalNotice } from '../../shared/ipc-contract';
 import type { SessionLog } from '../logging/session-log';
 import type { ConnectionProfile } from '../profiles/schema';
 import type { Connection } from '../hal/connection';
 import { capabilitiesFor } from '../hal/capabilities';
 import type { Session } from '../hal/session';
 import { PipeInput } from './line-editor';
+import { describeNotice } from './notices';
 
 /**
  * The lifecycle of a terminal session.
@@ -59,6 +61,21 @@ export interface TerminalManagerOptions {
    * tabs means two conversations that have to be told apart.
    */
   createLog(label: string, transport: string): SessionLog;
+  /**
+   * **Is the sampling of this application running on this profile right
+   * now?** ✓ (`state === 'running'` on it ✓ — the wiring feeds it from the
+   * runtime status ✓; `false` when the runtime is paused or on another
+   * profile ✓).
+   *
+   * → A serial port carries one thing at a time (AGENTS.md §6) — the
+   *   sampling holds COM3, so a terminal on the same profile could only
+   *   fail with a raw `PORT_BUSY` (or worse, interleave on one wire).
+   *   The refusal happens **before** anything is opened, with the way out
+   *   named (pause the sampling, or sample over another connection).
+   * → Optional — absent, every terminal opens as before ✓ (the tests and
+   *   any future caller without a runtime ✓).
+   */
+  isSamplingProfile?: (profileId: string) => boolean;
   /** The notification after a connection is established. Modules such as the file transfer use it to get the "find a connection by id" entry point */
   onConnectionOpen?: (sessionId: string, connection: Connection) => void;
   /** The notification after a connection is closed. Otherwise the connections Map keeps the closed connections */
@@ -102,6 +119,7 @@ interface LiveSession {
 export class TerminalManager {
   private readonly sessions = new Map<string, LiveSession>();
   private readonly dataCbs: ((sessionId: string, chunk: string) => void)[] = [];
+  private readonly noticeCbs: ((sessionId: string, notice: TerminalNotice) => void)[] = [];
   private readonly exitCbs: ((sessionId: string, exitCode: number | null) => void)[] = [];
   private readonly logs = new Map<string, SessionLog>();
   private readonly promptTimers = new Map<string, NodeJS.Timeout>();
@@ -137,6 +155,25 @@ export class TerminalManager {
       throw makeError('TERM_NOT_FOUND', `no such connection ${profileId}`, {
         detail: { profileId },
       });
+    }
+
+    // → **A serial port carries one thing at a time** ✓ (AGENTS.md §6 ✓):
+    //   when the sampling of this application is running on this very
+    //   profile, the port is held ✓ → a terminal here could only end in a
+    //   raw `PORT_BUSY` ✗ — or in two connections interleaving on one wire ✗.
+    //   The refusal happens **before** anything is opened ✓, the existing
+    //   `PORT_BUSY` code is kept ✓ (no new code is invented ✓) and the way
+    //   out is named ✓ (pause the sampling ✓ · or sample over another
+    //   connection ✓ — `runtimeResume(exceptProfileId)` moves the sampling ✓).
+    if (
+      profile.transport === 'serial' &&
+      this.opts.isSamplingProfile?.(profileId) === true
+    ) {
+      throw makeError(
+        'PORT_BUSY',
+        'the sampling of this application is using the serial port of this connection — pause the sampling or sample over another connection',
+        { detail: { profileId, cause: 'sampling' as const } },
+      );
     }
 
     const id = randomUUID();
@@ -215,11 +252,20 @@ export class TerminalManager {
     }
 
     // → **What the host has to say about the link** ✓ ("the port opened but
-    //   the board said nothing" ✓) → it is written into the terminal ✓
-    //   **after** the subscription ✓ (a line written before it is lost ✓).
+    //   the board said nothing" ✓) → handled **after the subscription** ✓ (a
+    //   line written before it is lost ✓).
+    // → **By code to the interface, by sentence to the log** ✓: the session
+    //   log keeps the English technical sentence ✓; a listener that is there
+    //   gets the notice itself ✓ and writes the sentence of the interface ✓.
+    //   Without a listener ✓ (no interface — the tests, another host ✓)
+    //   nothing is lost: the English sentence is written into the terminal ✓.
     for (const notice of connection.drainNotices?.() ?? []) {
-      log.write(notice);
-      for (const cb of this.dataCbs) cb(id, notice);
+      log.write(describeNotice(notice));
+      if (this.noticeCbs.length > 0) {
+        for (const cb of this.noticeCbs) cb(id, notice);
+      } else {
+        for (const cb of this.dataCbs) cb(id, `\r\n[${describeNotice(notice)}]\r\n`);
+      }
     }
 
     // The remote side exited on its own (exit typed / the cable pulled /
@@ -379,6 +425,11 @@ export class TerminalManager {
 
   onData(cb: (sessionId: string, chunk: string) => void): void {
     this.dataCbs.push(cb);
+  }
+
+  /** What the host has to say about the link of a terminal — by code (the interface writes the sentence) */
+  onNotice(cb: (sessionId: string, notice: TerminalNotice) => void): void {
+    this.noticeCbs.push(cb);
   }
 
   /**

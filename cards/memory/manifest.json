@@ -4,7 +4,7 @@
   "id": "memory",
   "name": "内存",
   "version": "3.0.0",
-  "description": "内存占用百分比与已用/总量；读 mem.usage / mem.used_bytes / mem.total_bytes / mem.available_bytes",
+  "description": "内存占用百分比与已用、总量",
   "entry": "index.html",
   "requires": {
     "tags": ["mem.usage"]

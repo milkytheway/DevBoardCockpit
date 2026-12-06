@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppErrorPayload } from '../../shared/errors';
 import { envelopeOf } from '../shell/error-envelope';
-import type { ConnectionCapabilities } from '../../shared/ipc-contract';
+import { errorText } from '../shell/error-text';
+import type { ConnectionCapabilities, TransportKind } from '../../shared/ipc-contract';
 import { useT, type Localised } from '../shell/i18n';
 
 /**
@@ -34,13 +35,29 @@ const strings = {
     'zh-Hans': '文件传输不可用',
     en: 'File transfer unavailable',
   },
+  // → **"unavailable" said that it is not there ✗ — not why ✗** → a serial line
+  //   does one thing at a time (device fact S7 ✓) → the page names the
+  //   reason ✓ and says what to use instead ✓.
+  noFileChannelSerial: {
+    'zh-Hans': '串口同一时间只能做一件事，不能传文件 —— 请用 ADB 或 SSH 连接',
+    en: 'A serial port can do one thing at a time — files cannot be transferred over it. Connect with ADB or SSH.',
+  },
   local: { 'zh-Hans': '本地', en: 'Local' },
   chooseFile: { 'zh-Hans': '选择文件', en: 'Choose file' },
-  noneSelected: { 'zh-Hans': '未选择', en: 'Nothing selected' },
+  noneSelected: { 'zh-Hans': '还没有选择文件', en: 'No file chosen yet' },
   upload: { 'zh-Hans': '上传', en: 'Upload' },
+  uploadTo: { 'zh-Hans': '上传到 {dir}', en: 'Upload to {dir}' },
   download: { 'zh-Hans': '下载', en: 'Download' },
   up: { 'zh-Hans': '上一级', en: 'One level up' },
   refresh: { 'zh-Hans': '刷新', en: 'Refresh' },
+  listing: { 'zh-Hans': '正在列出 {path}…', en: 'Listing {path}…' },
+  emptyDir: { 'zh-Hans': '这个目录是空的', en: 'This directory is empty.' },
+  // → **One failure, one surface** ✓ — the pop-up says *what* happened ✓ →
+  //   this line is the **locator**: which listing failed ✓ and where the
+  //   reason lives ✓ (the localised wording of the code ✓ — never the raw
+  //   English of the tool ✗).
+  listFailed: { 'zh-Hans': '无法列出 {path} —— {reason}', en: 'Could not list {path} — {reason}' },
+  reasonInDialog: { 'zh-Hans': '原因见弹窗', en: 'The reason is in the dialog box.' },
 } satisfies Record<string, Localised>;
 
 /** One entry of a remote directory (the same shape as `FileEntry` in `shared/ipc-contract`) */
@@ -55,6 +72,11 @@ export interface RemoteEntry {
 export interface FileBrowserProps {
   connectionId: string;
   capabilities: ConnectionCapabilities;
+  /**
+   * Which transport carries this connection ✓ — the serial reason needs it ✓
+   * (the capability bit says *that* it cannot, the transport says *why* ✓).
+   */
+  transport?: TransportKind;
   /** Upload: a local file → the remote directory */
   onPush: (file: File, remotePath: string) => void;
   /** Download: remote → local */
@@ -90,6 +112,7 @@ export function parentPath(path: string): string {
 export function FileBrowser({
   connectionId,
   capabilities,
+  transport,
   onPush,
   onPull,
   listRemote,
@@ -139,16 +162,24 @@ export function FileBrowser({
         setRemote(entries);
       } catch (err) {
         if (seq !== loadSeq.current) return;
-        setError(err instanceof Error ? err.message : String(err));
+        // → **The inline line is the locator** ✓ (which listing ✓ · where the
+        //   reason lives ✓ — the localised wording of the code ✓) → the raw
+        //   message of the tool stays in the pop-up alone ✓.
+        const envelope = envelopeOf(err);
+        const reason =
+          envelope.code === 'INTERNAL'
+            ? t(strings.reasonInDialog)
+            : t(errorText(envelope.code));
+        setError(t(strings.listFailed, { path, reason }));
         setRemote([]);
         // → **The one exit** ✓ — the inline text says where it happened ✓ ·
         //   the exit says what it was ✓ (the code ✓ · the log ✓).
-        onError?.(envelopeOf(err));
+        onError?.(envelope);
       } finally {
         if (seq === loadSeq.current) setBusy(false);
       }
     },
-    [connectionId, listRemote],
+    [connectionId, listRemote, t],
   );
 
   const refresh = useCallback(() => {
@@ -197,8 +228,11 @@ export function FileBrowser({
   if (!capabilities.files) {
     return (
       <section className="cockpit-files">
+        {/* → **The reason follows the transport** ✓ — over a serial line the
+              page says why it cannot transfer ✓ and what to use instead ✓;
+              another transport without a file channel keeps the short line ✓. */}
         <p className="cockpit-files__disabled" data-testid="file-push-disabled">
-          {t(strings.noFileChannel)}
+          {transport === 'serial' ? t(strings.noFileChannelSerial) : t(strings.noFileChannel)}
         </p>
       </section>
     );
@@ -222,20 +256,35 @@ export function FileBrowser({
         {/* ── left: local ── */}
         <div className="cockpit-tree" data-testid="tree-local">
           <div className="cockpit-tree__head">{t(strings.local)}</div>
+          {/* → **The native picker is browser chrome ✗** — a themed label acts
+                as the button ✓, the input stays focusable and usable by
+                keyboard under it ✓. */}
           <label
             className="cockpit-files__label"
             onDragOver={(e) => e.preventDefault()}
             onDrop={handleDrop}
             data-testid="file-drop"
           >
-            {t(strings.chooseFile)}
+            <span className="btn btn--ghost btn--sm">{t(strings.chooseFile)}</span>
             <input
               ref={inputRef}
               type="file"
               data-testid="file-input"
+              aria-label={t(strings.chooseFile)}
               onChange={handleChange}
+              style={{
+                position: 'absolute',
+                width: '1px',
+                height: '1px',
+                opacity: 0,
+                overflow: 'hidden',
+                clip: 'rect(0 0 0 0)',
+                whiteSpace: 'nowrap',
+              }}
             />
           </label>
+          {/* → **One status line** ✓ — the chosen name is said once ✓; the
+                native "nothing selected" chrome is hidden with the input ✓. */}
           {selectedLocal ? (
             <p className="cockpit-tree__selected">{selectedLocal.name}</p>
           ) : (
@@ -250,7 +299,7 @@ export function FileBrowser({
             data-testid="push-button"
             onClick={push}
             disabled={!selectedLocal}
-            title={t(strings.upload)}
+            title={t(strings.uploadTo, { dir: currentPath })}
           >
             ↑
           </button>
@@ -291,6 +340,20 @@ export function FileBrowser({
               </button>
             </span>
           </div>
+          {/* → **An empty directory renders nothing ✗** → the page says the
+                directory is empty ✓ (otherwise "no files" and "still loading"
+                look exactly the same ✓); while listing, the page says what is
+                being listed ✓. */}
+          {busy ? (
+            <p className="cockpit-tree__hint" data-testid="remote-listing">
+              {t(strings.listing, { path: currentPath })}
+            </p>
+          ) : null}
+          {!busy && remote.length === 0 ? (
+            <p className="cockpit-tree__hint" data-testid="remote-empty">
+              {t(strings.emptyDir)}
+            </p>
+          ) : null}
           <ul className="cockpit-tree__list">
             {remote.map((entry) => (
               <li key={entry.path}>

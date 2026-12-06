@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LayoutStore } from '../../../src/main/cards/layout';
@@ -64,6 +64,18 @@ const UNIT: LayoutUnit = {
 };
 
 describe('the layout store', () => {
+  it('**exists() says whether the layout file is there** (the seed trigger is file absence, not "units is empty")', () => {
+    const { file, cleanup } = scene();
+    try {
+      const store = new LayoutStore({ file, now: () => 1000 });
+      expect(store.exists()).toBe(false);
+      store.set({ version: 3, units: [], density: 'comfortable', updatedAt: 1000 });
+      expect(store.exists()).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+
   it('**no layout file → an empty layout** (the main area is empty, you place the cards)', () => {
     const { file, cleanup } = scene();
     try {
@@ -280,6 +292,69 @@ describe('the layout store · the board changes', () => {
       const units = store.get().units;
       expect(units.find((u) => u.cardId === 'a')?.connectionId).toBe('new-board');
       expect(units.find((u) => u.cardId === 'b')?.connectionId).toBe('other-board');
+    } finally {
+      cleanup();
+    }
+  });
+
+  /**
+   * **A new process takes the cells of the session before** ✓ (`follow`).
+   *
+   * → Measured on the real board on 2026-12-06 ✓: the session before ended
+   *   while the sampling was on the serial connection ✓ → the next launch
+   *   sampled ADB ✓ → the work area was **empty** ✗ — every cell still sat on
+   *   the connection of the session before ✗, and `rebind` starts from
+   *   `null` in every process ✓ (it only moves cells that carry no
+   *   connection ✗).
+   * → `follow` binds **every** cell to the connection that is sampled ✓ —
+   *   whatever connection it carried ✓ — the same thing a switch by hand
+   *   does ✓. The positions do not move ✓.
+   */
+  it('**a new process: every cell follows the first connection that is sampled** ✓', () => {
+    const { file, cleanup } = scene();
+    try {
+      const store = new LayoutStore({ file, now: () => 1000 });
+      store.set({
+        version: 3,
+        units: [
+          { ...UNIT, cardId: 'a', connectionId: 'board-serial', x: 0, y: 0 },
+          { ...UNIT, cardId: 'b', connectionId: 'fake-board', x: 5, y: 0 },
+          { ...UNIT, cardId: 'c', connectionId: null, x: 9, y: 0 },
+        ],
+        density: 'comfortable',
+        updatedAt: 1000,
+      });
+
+      store.follow('board-adb');
+
+      const units = store.get().units;
+      expect(units.map((u) => u.connectionId)).toEqual(['board-adb', 'board-adb', 'board-adb']);
+      // → **The positions are the positions of the cards** ✓
+      expect(units.map((u) => [u.cardId, u.x, u.y])).toEqual([
+        ['a', 0, 0],
+        ['b', 5, 0],
+        ['c', 9, 0],
+      ]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('**follow writes nothing when every cell is already there** ✓', () => {
+    const { file, cleanup } = scene();
+    try {
+      const store = new LayoutStore({ file, now: () => 1000 });
+      store.set({
+        version: 3,
+        units: [{ ...UNIT, connectionId: 'board-adb' }],
+        density: 'comfortable',
+        updatedAt: 1000,
+      });
+      const writtenAt = statSync(file).mtimeMs;
+
+      store.follow('board-adb');
+
+      expect(statSync(file).mtimeMs).toBe(writtenAt);
     } finally {
       cleanup();
     }

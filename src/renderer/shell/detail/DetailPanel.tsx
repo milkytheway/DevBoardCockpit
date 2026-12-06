@@ -42,7 +42,7 @@ const strings = {
     'zh-Hans': '当前连接未就绪',
     en: 'The current connection is not ready',
   },
-  tagCount: { 'zh-Hans': '{count} 个位号', en: '{count} tags' },
+  tagCount: { 'zh-Hans': '{count} 个读数', en: '{count} readings' },
   tagsNotPublished: {
     'zh-Hans': '位号清单未公开',
     en: 'The tag list is not published',
@@ -239,9 +239,14 @@ function useActivityScope(target: DetailTarget, activity: ActivityEntry[]): Acti
   return useMemo(() => {
     if (target === null) return [];
     if (target.kind === 'card') {
+      // The activity log names a card by **its manifest name** now (the
+      // placed sentence quotes the name), so the scope matches the name as
+      // well as the id and the instance id.
+      const name = typeof target.card.name === 'string' ? target.card.name : '';
       return activity.filter(
         (entry) =>
           entry.message.includes(target.card.cardId) ||
+          (name.length > 0 && entry.message.includes(name)) ||
           entry.message.includes(target.card.instanceId.slice(0, 8)),
       );
     }

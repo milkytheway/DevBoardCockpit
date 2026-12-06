@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { CardInstanceInfo } from '../../../shared/ipc-contract';
-import { cardLook } from '../cards';
+import { cardLook, cardNameOf } from '../cards';
 import { shortId } from '../format';
 import { useT, type Localised } from '../i18n';
 import {
@@ -24,7 +24,6 @@ import {
 const strings = {
   title: { 'zh-Hans': '卡片库', en: 'Card library' },
   cardsCount: { 'zh-Hans': '张卡片', en: 'cards' },
-  degradedCount: { 'zh-Hans': '张降级', en: 'degraded' },
   rescan: { 'zh-Hans': '重新扫描', en: 'Rescan' },
 
   // ── List ──
@@ -38,8 +37,11 @@ const strings = {
   emptyNoMatch: { 'zh-Hans': '没有匹配的卡片', en: 'No card matches' },
 
   // ── Details ──
-  degradedInvalid: { 'zh-Hans': '降级 · 校验错误', en: 'Degraded · validation error' },
+  // **"Degraded" is the application's internal word** — the person reads
+  // what the validation found.
+  degradedInvalid: { 'zh-Hans': '校验发现错误', en: 'Validation errors' },
   validationPassed: { 'zh-Hans': '校验通过', en: 'Validation passed' },
+  notProvided: { 'zh-Hans': '这块板不提供', en: 'Not on this board' },
   storageByHost: { 'zh-Hans': '本地存储', en: 'Local storage' },
   connection: { 'zh-Hans': '连接', en: 'Connection' },
   instance: { 'zh-Hans': '实例', en: 'Instance' },
@@ -110,7 +112,6 @@ export function LibraryPage({
   }, [cards, query]);
 
   const selected = cards.find((card) => card.instanceId === selectedId) ?? null;
-  const degraded = cards.filter((card) => card.degraded).length;
 
   // Entering the library should show something useful immediately: select the
   // first card instead of a blank detail pane.
@@ -127,7 +128,7 @@ export function LibraryPage({
           <span className="page-head__eyebrow">CARD LIBRARY</span>
           <h1 className="page-head__title">{t(strings.title)}</h1>
           <p className="page-head__sub">
-            {cards.length} {t(strings.cardsCount)} · {degraded} {t(strings.degradedCount)}
+            {cards.length} {t(strings.cardsCount)}
           </p>
         </div>
         <div className="page-head__actions">
@@ -173,7 +174,9 @@ export function LibraryPage({
                   >
                     <span className={`library-row__icon tone-${look.tone}`}>{lookIcon(card.cardId)}</span>
                     <span className="library-row__text">
-                      <span className="library-row__title">{t(look.name)}</span>
+                      {/* **The manifest's name first** ✓ — the hard-coded
+                          wording is only the fallback ✓. */}
+                      <span className="library-row__title">{t(cardNameOf(card))}</span>
                       <span className="library-row__sub">
                         {card.cardId} · {card.connectionId ? shortId(card.connectionId) : t(strings.notConnected)}
                       </span>
@@ -204,7 +207,7 @@ export function LibraryPage({
                   </span>
                   <div>
                     <span className="eyebrow">CARD</span>
-                    <h2>{t(cardLook(selected.cardId).name)}</h2>
+                    <h2>{t(cardNameOf(selected))}</h2>
                     <p className="dim mono">{selected.cardId}</p>
                   </div>
                 </div>
@@ -241,6 +244,15 @@ export function LibraryPage({
                 <dd>{t(strings.permissionsValue)}</dd>
                 <dt>{t(strings.hotReload)}</dt>
                 <dd>{t(strings.hotReloadValue)}</dd>
+                {selected.unsupportedTags !== undefined && selected.unsupportedTags.length > 0 ? (
+                  <>
+                    {/* **The board's own verdict** — the read patterns this
+                        board's pack does not provide (the reading would say
+                        "not provided"). */}
+                    <dt>{t(strings.notProvided)}</dt>
+                    <dd>{selected.unsupportedTags.join(', ')}</dd>
+                  </>
+                ) : null}
               </dl>
 
               <div className="library__actions">

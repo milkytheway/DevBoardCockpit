@@ -23,6 +23,9 @@ const govNoteEl = document.getElementById('gov-note');
 // the packs that lack it — the shipped rk3588-atk pack has none.)
 let ledOn = null;
 let blTouched = false;
+// 这一路读数是否已经真的读到过一次（板型包不提供的判断只在没读到时生效）
+let blShown = false;
+let govShown = false;
 
 const REASON_TEXT = {
   denied: '没有授权',
@@ -52,8 +55,13 @@ function renderLed() {
   // true/false only), so it carries no aria-checked at all.
   if (ledTextEl) ledTextEl.textContent = ledOn === null ? '—' : ledOn ? '开' : '关';
   if (ledEl) {
-    if (ledOn === null) ledEl.removeAttribute('aria-checked');
-    else ledEl.setAttribute('aria-checked', ledOn ? 'true' : 'false');
+    if (ledOn === null) {
+      ledEl.removeAttribute('aria-checked');
+      ledEl.title = '还没读到 LED 的状态';
+    } else {
+      ledEl.setAttribute('aria-checked', ledOn ? 'true' : 'false');
+      ledEl.title = '';
+    }
   }
 }
 
@@ -146,7 +154,9 @@ function subscribeWithRetry(kind, name, cb) {
     if (stopped) return;
     const call = kind === 'pattern' ? cockpit.tags.subscribePattern(name, deliver) : cockpit.tags.subscribe(name, deliver);
     call.then((result) => {
-      if (!result || result.ok === false) {
+      // 只有「还没连上」才重试 —— 一句确切的 ok:false（比如没有这个动作）
+      // 重试一百次也不会变，那是在替一块不存在的板子打转。
+      if (result && result.ok === false && result.reason === 'not_connected') {
         setTimeout(start, 150);
         return;
       }
@@ -159,13 +169,28 @@ function subscribeWithRetry(kind, name, cb) {
 }
 
 function onBacklight(reading) {
-  if (!reading || reading.status !== 'ok' || typeof reading.value !== 'number') return;
+  if (!reading) return;
+  // 读不到就明说（五态词汇表：unavailable 是「这块板上读不到」）
+  if (reading.status === 'unavailable') {
+    if (blTextEl) blTextEl.textContent = '不可用';
+    note(blNoteEl, '这块板上读不到背光', null);
+    return;
+  }
+  if (reading.status !== 'ok' || typeof reading.value !== 'number') return;
+  blShown = true;
   if (blTextEl) blTextEl.textContent = String(Math.round(reading.value));
   if (blEl && !blTouched) blEl.value = String(Math.round(reading.value));
 }
 
 function onGovernor(reading) {
-  if (!reading || reading.status !== 'ok' || typeof reading.value !== 'string') return;
+  if (!reading) return;
+  if (reading.status === 'unavailable') {
+    if (govTextEl) govTextEl.textContent = '不可用';
+    note(govNoteEl, '这块板上读不到调频策略', null);
+    return;
+  }
+  if (reading.status !== 'ok' || typeof reading.value !== 'string') return;
+  govShown = true;
   if (govTextEl) govTextEl.textContent = reading.value;
   if (govEl) {
     const known = Array.from(govEl.options).some((option) => option.value === reading.value);
@@ -179,6 +204,56 @@ function onGovernor(reading) {
   }
 }
 
+/* ── 板型包不提供的读数（contract spec/03 §7.2）────────────────────── */
+
+function matchesPattern(pattern, tag) {
+  const ps = pattern.split('.');
+  const ns = tag.split('.');
+  return ps.length === ns.length && ps.every((p, i) => p === '*' || p === ns[i]);
+}
+
+/**
+ * 这块板的板型包不提供哪些读数：卡片启动时问一次（spec/03 §7.2）。
+ * 旧宿主没有这个方法（或它失败）就当没有缺失。
+ */
+const notProvided = new Set();
+
+function readDegradation(names, onMissing) {
+  if (typeof cockpit.degradation !== 'function') return;
+  Promise.resolve()
+    .then(() => cockpit.degradation())
+    .then((entries) => {
+      if (!Array.isArray(entries)) return;
+      for (const entry of entries) {
+        if (!entry || typeof entry.tag !== 'string') continue;
+        if (names.some((name) => name === entry.tag || matchesPattern(name, entry.tag))) {
+          notProvided.add(entry.tag);
+        }
+      }
+      if (notProvided.size > 0) onMissing();
+    })
+    .catch(() => undefined);
+}
+
+function isNotProvided(name) {
+  for (const pattern of notProvided) {
+    if (pattern === name || matchesPattern(pattern, name)) return true;
+  }
+  return false;
+}
+
+/** 板型包不提供 → 那一路控制明说，不再挂着「—」等一次永远不会来的采样 */
+function applyNotProvided() {
+  if (!blShown && isNotProvided('custom.rk3588-atk.backlight.brightness')) {
+    if (blTextEl) blTextEl.textContent = '不提供';
+    note(blNoteEl, '这块板不提供背光', null);
+  }
+  if (!govShown && isNotProvided('cpu.governor')) {
+    if (govTextEl) govTextEl.textContent = '不提供';
+    note(govNoteEl, '这块板不提供调频策略', null);
+  }
+}
+
 if (ledEl) ledEl.addEventListener('click', () => void toggleLed());
 if (blApplyEl) blApplyEl.addEventListener('click', () => void applyBacklight());
 if (govApplyEl) govApplyEl.addEventListener('click', () => void applyGovernor());
@@ -187,3 +262,4 @@ if (blEl) blEl.addEventListener('input', () => { blTouched = true; });
 renderLed();
 subscribeWithRetry('name', 'custom.rk3588-atk.backlight.brightness', onBacklight);
 subscribeWithRetry('name', 'cpu.governor', onGovernor);
+readDegradation(['custom.rk3588-atk.backlight.brightness', 'cpu.governor'], applyNotProvided);

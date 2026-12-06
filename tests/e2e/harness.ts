@@ -112,6 +112,16 @@ export async function launchApp(
      *   later and it is not found.
      */
     prepare?: (userDataDir: string) => void;
+    /**
+     * Start as a person who has **never** used this data directory: no layout
+     * file → the application lays out the default workbench (D15).
+     *
+     * → Without it the judgment starts as a **returning** person whose layout
+     *   file exists and is empty (the harness writes it) — the workbench is
+     *   empty at the start, which is what the judgments written before the
+     *   default workbench assume.
+     */
+    firstRun?: boolean;
   } = {},
 ): Promise<Launched> {
   const xvfb = ensureDisplay();
@@ -146,6 +156,17 @@ export async function launchApp(
   mkdirSync(userDataDir, { recursive: true });
   // Whatever has to be written is written before the start (the workflow packs)
   opts.prepare?.(userDataDir);
+  // **A returning person, not a first-time one** — see `firstRun` above. A
+  // file that is already there is never touched (the "survives a restart"
+  // judgments relaunch with the same directory).
+  const layoutFile = join(userDataDir, 'layout.json');
+  if (opts.firstRun !== true && !existsSync(layoutFile)) {
+    writeFileSync(
+      layoutFile,
+      JSON.stringify({ version: 3, units: [], density: 'comfortable', updatedAt: 0 }),
+      'utf8',
+    );
+  }
   const env: NodeJS.ProcessEnv = { ...process.env, ...(opts.env ?? {}) };
   if (process.platform === 'win32') {
     env['LOCALAPPDATA'] = root;

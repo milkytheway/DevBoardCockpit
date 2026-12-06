@@ -80,6 +80,17 @@ export interface CardSessionManagerDeps {
   workflowsFor?: (cardId: string) => CardServices['workflows'];
   /** Complete serial boot-log capture for the card. */
   bootLogFor?: (cardId: string) => CardServices['bootLog'];
+  /**
+   * **The read patterns of this card that the current board pack does not
+   * provide at all** (the pattern level ✓ — `missingTags` of `cards/state.ts`
+   * ✓, fed by the wiring ✓ which owns the pack view ✓).
+   *
+   * → `degradation()` lists them ✓ (`tags-service.ts` ✓) — the card learns
+   *   "the board does not have this tag" ✓ without asking the board ✓.
+   * → The list comes from the card's own `permissions.read` ✓ → the
+   *   permission filter holds ✓ (and `TagsService` filters again ✓).
+   */
+  unsupportedFor?: (cardId: string) => string[];
   /** The identity of the current connection (for `capabilities()`) */
   connectionInfo?: (connectionId: string | null) => { label: string; transport: string } | null;
   /**
@@ -148,6 +159,9 @@ export class CardSessionManager {
       readings: () => this.deps.runtime.readings(),
       subscribe: (cb) => this.deps.runtime.subscribe(cb),
       now,
+      // → **The unsupported patterns of this card** ✓ (the pack does not
+      //   provide them ✓) — read per card ✓, one lookup per call ✓.
+      unsupported: () => this.deps.unsupportedFor?.(cardId) ?? [],
     };
     const tags = new TagsService(perms, tagsDeps);
     const push = this.deps.push;

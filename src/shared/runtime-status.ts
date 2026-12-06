@@ -15,8 +15,15 @@ import type { ErrorCode } from './errors';
  * here and re-exports it (so the existing imports keep working).
  */
 
-/** The state machine of the runtime */
-export type RuntimeState = 'idle' | 'running' | 'no-pack' | 'error';
+/**
+ * The state machine of the runtime.
+ *
+ * → `paused`: the person paused the sampling **on purpose** (to open a
+ *   terminal on the same serial port — a serial line carries one thing at a
+ *   time ✓). It is not `idle`: `profileId` still names the board (the board
+ *   is still the current one ✓), it is just not being sampled right now ✓.
+ */
+export type RuntimeState = 'idle' | 'running' | 'paused' | 'no-pack' | 'error';
 
 export interface RuntimeStatus {
   state: RuntimeState;

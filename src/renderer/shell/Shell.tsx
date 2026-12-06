@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CardInstanceInfo } from '../../shared/ipc-contract';
+import type { CardInstanceInfo, WizardRunResult } from '../../shared/ipc-contract';
 import { BoardWizardDialog } from './BoardWizardDialog';
 import { CommandPalette, type Command } from './CommandPalette';
 import { DetailPanel } from './detail/DetailPanel';
@@ -26,8 +26,10 @@ import {
   usePermissions,
   useRuntime,
   useRuntimeProfileRefresh,
+  useSessionOpenedAt,
   useTagStream,
 } from './data';
+import { hasSupportedDefaultCard, cardNameOf } from './cards';
 import { runtimeText } from './format';
 import { downloadFile, uploadFile, type FileTransferHost } from './files';
 import { slotKey } from './layout-utils';
@@ -78,8 +80,11 @@ const FILE_HOST: FileTransferHost = {
 const PAGE_TITLE: Record<PageId, Localised> = {
   workbench: { 'zh-Hans': '工作台', en: 'Workbench' },
   terminal: { 'zh-Hans': '终端', en: 'Terminal' },
-  files: { 'zh-Hans': '文件传输', en: 'File transfer' },
-  logs: { 'zh-Hans': '运行日志', en: 'Run log' },
+  // **One name per page** — the rail, the palette and this header say the
+  // same word (a page that is "File transfer" here and "Files" there reads
+  // as two places).
+  files: { 'zh-Hans': '文件', en: 'Files' },
+  logs: { 'zh-Hans': '日志', en: 'Logs' },
   library: { 'zh-Hans': '卡片库', en: 'Card library' },
   settings: { 'zh-Hans': '设置', en: 'Settings' },
 };
@@ -93,11 +98,13 @@ const PAGE_TITLE: Record<PageId, Localised> = {
 const strings = {
   pinCard: { 'zh-Hans': '置顶卡片：{card}', en: 'Pinned the card: {card}' },
   unpinCard: { 'zh-Hans': '取消置顶卡片：{card}', en: 'Unpinned the card: {card}' },
-  switchedBoard: { 'zh-Hans': '已切到板子：{board}', en: 'Switched to the board: {board}' },
+  // **One word for the board** — the log used to say "board" here and the
+  // other board word one line below.
+  switchedBoard: { 'zh-Hans': '已切到开发板：{board}', en: 'Switched to the board: {board}' },
   deletedBoard: { 'zh-Hans': '已删除开发板：{board}', en: 'Deleted the board: {board}' },
   placedCard: {
-    'zh-Hans': '把卡片摆进主区：{card}',
-    en: 'Placed the card in the work area: {card}',
+    'zh-Hans': '把「{card}」放到了工作台',
+    en: 'Placed "{card}" on the workbench',
   },
   openWorkbench: { 'zh-Hans': '打开工作台', en: 'Open the workbench' },
   openTerminal: { 'zh-Hans': '打开终端', en: 'Open the terminal' },
@@ -109,6 +116,11 @@ const strings = {
   lightTheme: { 'zh-Hans': '切换到浅色主题', en: 'Switch to the light theme' },
   darkTheme: { 'zh-Hans': '切换到深色主题', en: 'Switch to the dark theme' },
   rescanCards: { 'zh-Hans': '重新扫描卡片目录', en: 'Rescan the card directory' },
+  restoreLayout: { 'zh-Hans': '恢复默认布局', en: 'Restore the default layout' },
+  restoreConfirm: {
+    'zh-Hans': '工作台会换回默认的卡片和位置，你拖动过的位置会丢失。',
+    en: 'The workbench goes back to the default cards and positions; the positions you dragged are lost.',
+  },
   closeDetail: { 'zh-Hans': '关闭详情', en: 'Close the detail panel' },
   expandSecondary: { 'zh-Hans': '展开二级栏', en: 'Expand the secondary sidebar' },
   uploading: { 'zh-Hans': '正在上传 {name} …', en: 'Uploading {name} …' },
@@ -162,6 +174,22 @@ function readStoredPins(): string[] {
   }
 }
 
+/**
+ * Was this key event meant for the **terminal**, not for the shell?
+ *
+ * → The person typing in the terminal is typing **to the board** ✓ — Ctrl+K
+ *   is kill-line in the board's own shell ✓, Ctrl+` is a real backtick ✓ →
+ *   the shell must not swallow them ✓.
+ * → Two honest signals: the event was **already handled**
+ *   (`defaultPrevented` ✓ — xterm marks what it consumed ✓) or the target
+ *   sits **inside the xterm view** ✓ (`.xterm` ✓).
+ */
+export function isTerminalKeyEvent(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented) return true;
+  const target = event.target;
+  return target instanceof Element && target.closest('.xterm') !== null;
+}
+
 export function Shell(): JSX.Element {
   const [theme, setTheme] = useState(readStoredTheme);
   const [locale, setLocale] = useState<Locale>(readStoredLocale);
@@ -196,20 +224,36 @@ export function Shell(): JSX.Element {
    * → The **activity log** gets the error level for real ✓ (§8 ✓) → the
    *   error count on the log page stops being always zero ✓.
    */
-  const exit = useErrorExit(log);
+  const exit = useErrorExit(log, locale);
   const reportError = exit.report;
   const { connections, refresh: refreshConnections } = useConnections(reportError);
   const runtime = useRuntime();
   const { cards, refresh: refreshCards } = useCards(reportError);
   const { rows: permissionRows, set: setPermission } = usePermissions(reportError);
-  const { units, density, placeCard, removeCard, setUnits, setDensity, refresh: refreshLayout } =
-    useLayout(reportError);
+  const {
+    units,
+    density,
+    placeCard,
+    removeCard,
+    setUnits,
+    setDensity,
+    refresh: refreshLayout,
+    resetToDefault,
+  } = useLayout(reportError);
   const broker = useBroker();
   const terminal = useTerminal(connections, reportError, log, locale);
+  // The moment each session was first seen → the open-terminal rows show
+  // the opening time, not a hex id.
+  const sessionOpenedAt = useSessionOpenedAt(terminal.sessions);
   const tagStream = useTagStream();
   // → **The link that carries the files** ✓ — the host picks it ✓ (ADB →
   //   SSH → serial ✓) → **the files page does not need a terminal** ✓.
   const boardKey = currentBoard(connections);
+  // **A board is in use** — a current connection bound to a board pack (the
+  // machines are not boards, and they never count as "connected").
+  const boardInUse = connections.some(
+    (connection) => connection.current && connection.boardPack !== null,
+  );
   // → **The one exit** ✓ (the failure of the endpoint goes there ✓).
   const fileEndpoint = useFileEndpoint(page === 'files', boardKey, reportError);
 
@@ -414,14 +458,21 @@ export function Shell(): JSX.Element {
   const handlePlace = useCallback(
     (card: CardInstanceInfo) => {
       placeCard(card);
-      log('info', t(strings.placedCard, { card: card.cardId }));
+      // **The log names the card, not the id** — the sentence a person reads.
+      log('info', t(strings.placedCard, { card: pick(cardNameOf(card), locale) }));
     },
-    [placeCard, log, t],
+    [placeCard, log, t, locale],
   );
 
   // ── keyboard ──
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
+      // → **The terminal's keys belong to the terminal** ✓: when the event
+      //   was already handled (`defaultPrevented` ✓) or its target sits
+      //   inside the xterm view ✓, the shell does not react — Ctrl+K is
+      //   kill-line in the board's own shell ✓ and Ctrl+` is a real
+      //   backtick there ✓.
+      if (isTerminalKeyEvent(event)) return;
       const modifier = event.ctrlKey || event.metaKey;
       if (modifier && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -493,6 +544,17 @@ export function Shell(): JSX.Element {
           close();
         },
       },
+      {
+        id: 'restore-default-layout',
+        label: strings.restoreLayout,
+        // **Cards that are placed ask first** ✓ — the dragged positions are
+        // lost ✓. An **empty** workbench has nothing to lose ✓ → it
+        // restores directly ✓ (no `confirm` → no dialog ✓).
+        ...(units.length > 0 ? { confirm: strings.restoreConfirm } : {}),
+        run: () => {
+          void resetToDefault();
+        },
+      },
     ];
     if (detail !== null) {
       list.push({
@@ -505,7 +567,7 @@ export function Shell(): JSX.Element {
       });
     }
     return list;
-  }, [detail, goPage, log, refreshCards, t, theme, togglePin]);
+  }, [detail, goPage, log, refreshCards, resetToDefault, t, theme, units.length]);
 
   const secondary = useMemo(
     () =>
@@ -528,6 +590,21 @@ export function Shell(): JSX.Element {
         onCloseSession: terminal.closeSession,
         pinnedCardIds,
         onTogglePin: togglePin,
+        // → **The serial port the sampling sits on has a way out** ✓ — the
+        //   failures of pause/resume go through the one exit ✓.
+        runtimePause: () => {
+          const api = window.cockpit;
+          if (!api) return Promise.resolve();
+          return api.runtimePause().catch((cause: unknown) => reportError(envelopeOf(cause)));
+        },
+        runtimeResume: (exceptProfileId?: string) => {
+          const api = window.cockpit;
+          if (!api) return Promise.resolve();
+          return api
+            .runtimeResume(exceptProfileId)
+            .catch((cause: unknown) => reportError(envelopeOf(cause)));
+        },
+        sessionOpenedAt,
       }),
     [
       activity,
@@ -539,7 +616,9 @@ export function Shell(): JSX.Element {
       page,
       pinnedCardIds,
       placedKeys,
+      reportError,
       runtime,
+      sessionOpenedAt,
       terminal,
       togglePin,
     ],
@@ -563,6 +642,7 @@ export function Shell(): JSX.Element {
       <div className="window-drag">
         <DevicePicker
           connections={connections}
+          runtime={runtime}
           onSelect={selectDevice}
           onAddBoard={() => setWizardOpen(true)}
           onDeleteBoard={deleteDevice}
@@ -616,6 +696,17 @@ export function Shell(): JSX.Element {
                 onOpenLibrary={() => goPage('library')}
                 onDensity={setDensity}
                 onRefreshCards={refreshCards}
+                onResetDefault={() => {
+                  void resetToDefault();
+                }}
+                showResetDefault={
+                  // → **No board in use** ✓ → the default is always offered ✓.
+                  // → **A board is in use** ✓ → the offer stays only when at
+                  //   least one default reading card is supported by this
+                  //   board ✓ (otherwise it would fill the workbench with
+                  //   "not provided").
+                  !boardInUse || hasSupportedDefaultCard(cards)
+                }
               />
             ) : null}
 
@@ -775,10 +866,19 @@ export function Shell(): JSX.Element {
           detect={() => window.cockpit.boardDetect()}
           // → **The one exit** ✓ (the failure of the detection ✓).
           onError={reportError}
-          onInstalled={() => {
+          onInstalled={(_result?: WizardRunResult) => {
+            // → **The host has already switched the board and seeded the
+            //   layout** ✓ → the renderer reads all three lists again ✓ (the
+            //   card instances carry the new connection id ✓ · the seeded
+            //   cells come back ✓ · the picker names the new board ✓).
             refreshConnections();
             refreshCards();
+            refreshLayout();
             log('info', t(strings.wizardInstalled));
+            // → **The person ends on the workbench** — the wizard's
+            //   primary button promises the readings → what opens is the
+            //   place where the readings are.
+            goPage('workbench');
           }}
           onClose={closeWizard}
         />
@@ -793,7 +893,18 @@ export function Shell(): JSX.Element {
         />
       ) : null}
 
-      <CommandPalette open={paletteOpen} commands={commands} onClose={() => setPaletteOpen(false)} />
+      <CommandPalette
+        open={paletteOpen}
+        commands={commands}
+        onClose={() => {
+          setPaletteOpen(false);
+          // **Focus returns to the trigger** ✓ — the palette was opened from
+          // the rail (or Ctrl+K) ✓ → the keyboard goes back there ✓.
+          window.setTimeout(() => {
+            document.querySelector<HTMLButtonElement>('.rail__palette')?.focus();
+          }, 0);
+        }}
+      />
     </div>
     </LocaleContext.Provider>
   );

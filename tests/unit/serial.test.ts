@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { serialCapabilities, SerialConnection, type SerialPortFactory } from '../../src/main/hal/serial';
 import { classifySerialOpenError } from '../../src/main/hal/serial-errors';
+import { describeNotice } from '../../src/main/terminal/notices';
+import type { TerminalNotice } from '../../src/shared/ipc-contract';
 
 const profile = {
   id: 's', label: 's', transport: 'serial' as const,
@@ -210,9 +212,12 @@ describe('SerialConnection.exec', () => {
     await conn.open();
     await conn.openSession();
     const notices = conn.drainNotices?.() ?? [];
-    expect(notices.join('')).toMatch(/COM3/);
-    // The reason is named: the console may be on another port ✓
-    expect(notices.join('')).toMatch(/another serial port/);
+    // → **By code, with the port and the wait** ✓ — the sentence is not made
+    //   here (the log gets the English one through `describeNotice`, the
+    //   interface writes its own).
+    expect(notices).toEqual([{ code: 'SILENT_PORT', params: { port: 'COM3', waitedMs: '600' } }]);
+    // The reason is named in the technical sentence: the console may be on another port ✓
+    expect(describeNotice(notices[0] as TerminalNotice)).toMatch(/another serial port/);
     // The notices are drained once ✓ (they are not repeated forever ✓)
     expect(conn.drainNotices?.() ?? []).toHaveLength(0);
   });

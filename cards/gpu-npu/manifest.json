@@ -4,7 +4,7 @@
   "id": "gpu-npu",
   "name": "GPU / NPU",
   "version": "3.0.0",
-  "description": "GPU 负载为主读数，NPU 与 GPU 频率/温度为辅助；读 gpu.usage / npu.usage / gpu.freq_hz / temp.gpu / temp.npu",
+  "description": "GPU 和 NPU 的负载，以及 GPU 的频率和温度",
   "entry": "index.html",
   "requires": {
     "tags": ["gpu.usage"]

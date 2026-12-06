@@ -54,12 +54,16 @@ interface Attempt {
 function runtime(
   results: Record<string, RuntimeStatus>,
   current: string | null = null,
+  opts: { paused?: boolean } = {},
 ): { attempts: Attempt[]; deps: Parameters<typeof selectDevice>[2] } {
   const attempts: Attempt[] = [];
   return {
     attempts,
     deps: {
       currentProfileId: () => current,
+      // → **The pause is visible to the selector** ✓ (a paused runtime on this
+      //   board is **not** "already on it" ✓ — it must be restarted ✓)
+      ...(opts.paused ? { isPaused: () => true } : {}),
       start: async (p: ConnectionProfile) => {
         const status = results[p.id] ?? { state: 'error', detail: `no result was arranged for ${p.id}` };
         attempts.push({ profileId: p.id, status });
@@ -137,5 +141,115 @@ describe('picking a board', () => {
     const rt = runtime({ 'legacy-ssh': { state: 'running' } });
     const result = await selectDevice([legacy], 'legacy-ssh', rt.deps);
     expect(result).toEqual({ ok: true, profileId: 'legacy-ssh', reused: false });
+  });
+
+  /**
+   * **The runtime is paused on this board → it is NOT "already on it"** ✓
+   *
+   * → The person paused the sampling on purpose (to open a terminal on the
+   *   same serial port ✓) → picking the board again means "sample again" ✓ →
+   *   answering "reused" would leave the runtime paused forever ✗ and the
+   *   person would wonder why the panels stay empty ✗.
+   */
+  it('**a paused runtime on this board → it is restarted** (not "already on it")', async () => {
+    const rt = runtime(
+      { 'board-adb': { state: 'running' } },
+      'board-serial',
+      { paused: true },
+    );
+    const result = await selectDevice(ATK, 'atk-01', rt.deps);
+    expect(result).toEqual({ ok: true, profileId: 'board-adb', reused: false });
+    // **It was really started** — the pause was left
+    expect(rt.attempts.map((a) => a.profileId)).toEqual(['board-adb']);
+  });
+
+  /**
+   * **`avoidProfileIds` are tried last** ✓ — **never silently another board** ✓
+   *
+   * → The resume knows which connection it must not take first (the terminal
+   *   the person just opened sits on it ✓ — a serial port carries one thing
+   *   at a time ✓) → that connection is moved to the **end** of the
+   *   candidates ✓ → the board is still the same board ✓ (an excluded
+   *   candidate that then works is still this board ✓ — the order changes ✓,
+   *   never the board ✗).
+   */
+  it('**avoided connections are tried last** (the order changes, the board does not)', async () => {
+    const rt = runtime({
+      'board-adb': { state: 'error', detail: 'adb: device not found' },
+      'board-ssh': { state: 'error', detail: 'the host does not answer' },
+      'board-serial': { state: 'running' },
+    });
+    const result = await selectDevice(ATK, 'atk-01', { ...rt.deps, avoidProfileIds: ['board-serial'] });
+    expect(result).toEqual({ ok: true, profileId: 'board-serial', reused: false });
+    // **The avoided one came last** — the adb and the ssh connection had
+    // their chance first
+    expect(rt.attempts.map((a) => a.profileId)).toEqual([
+      'board-adb',
+      'board-ssh',
+      'board-serial',
+    ]);
+  });
+
+  it('**an avoided connection that is the only one → it is still used** (avoided, not excluded)', async () => {
+    const onlySerial: ConnectionProfile[] = ATK.filter((p) => p.id === 'board-serial');
+    const rt = runtime({ 'board-serial': { state: 'running' } });
+    const result = await selectDevice(onlySerial, 'atk-01', {
+      ...rt.deps,
+      avoidProfileIds: ['board-serial'],
+    });
+    expect(result).toEqual({ ok: true, profileId: 'board-serial', reused: false });
+    expect(rt.attempts.map((a) => a.profileId)).toEqual(['board-serial']);
+  });
+
+  /**
+   * **A running runtime on the connection that is avoided → the sampling is moved** ✓
+   *
+   * → "Sample on another connection" (the person wants the sampled serial port
+   *   for a terminal ✓) is a resume with that connection avoided ✓.
+   * → "Already on it → do not connect again" used to answer first ✗: the
+   *   runtime stayed on the avoided connection ✗, the port was never released
+   *   ✗ and the terminal that was opened right after failed with `PORT_BUSY`
+   *   ✗ — the opposite of what the action says (measured on the real board on
+   *   2026-12-06: nothing moved).
+   * → So: **the others are tried first** ✓, and the avoided one is taken again
+   *   only when none of them works ✓ (the board keeps sampling ✗ never
+   *   another board ✗).
+   */
+  it('**a running runtime on the avoided connection → the sampling moves to another connection of the board**', async () => {
+    const rt = runtime({ 'board-adb': { state: 'running' } }, 'board-serial');
+    const result = await selectDevice(ATK, 'atk-01', {
+      ...rt.deps,
+      avoidProfileIds: ['board-serial'],
+    });
+    expect(result).toEqual({ ok: true, profileId: 'board-adb', reused: false });
+    // **The avoided one was not started again** — the other one worked
+    expect(rt.attempts.map((a) => a.profileId)).toEqual(['board-adb']);
+  });
+
+  it('**… and when none of the others works, the avoided one is taken back** (the board keeps sampling, it is not left in error)', async () => {
+    const rt = runtime(
+      {
+        'board-adb': { state: 'error', detail: 'adb: device not found' },
+        'board-ssh': { state: 'error', detail: 'the host does not answer' },
+        'board-serial': { state: 'running' },
+      },
+      'board-serial',
+    );
+    const result = await selectDevice(ATK, 'atk-01', {
+      ...rt.deps,
+      avoidProfileIds: ['board-serial'],
+    });
+    expect(result).toEqual({ ok: true, profileId: 'board-serial', reused: false });
+    expect(rt.attempts.map((a) => a.profileId)).toEqual(['board-adb', 'board-ssh', 'board-serial']);
+  });
+
+  it('**a running runtime on a connection that is not the avoided one → it is not connected again** (the rule of "already on it" still stands)', async () => {
+    const rt = runtime({}, 'board-ssh');
+    const result = await selectDevice(ATK, 'atk-01', {
+      ...rt.deps,
+      avoidProfileIds: ['board-serial'],
+    });
+    expect(result).toEqual({ ok: true, profileId: 'board-ssh', reused: true });
+    expect(rt.attempts).toEqual([]);
   });
 });

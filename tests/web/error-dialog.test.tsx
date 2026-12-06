@@ -380,7 +380,12 @@ describe('The error exit · the merge rule', () => {
     fireEvent.click(screen.getByText('fail'));
     // → The error level is **written** now ✓ (the design record §8 ✓) → the
     //   error count on the log page stops being always zero ✓.
-    expect(log).toHaveBeenCalledWith('error', 'PORT_BUSY · the serial port COM3 is busy');
+    // → The line carries the code, the localised sentence (the wording the
+    //   pop-up shows) and the raw message with the parameters.
+    expect(log).toHaveBeenCalledWith(
+      'error',
+      'PORT_BUSY · 端口被另一个程序占用。 · the serial port COM3 is busy',
+    );
   });
 
   it('a muted code is still recorded (the mute hides the pop-up, never the fact)', () => {

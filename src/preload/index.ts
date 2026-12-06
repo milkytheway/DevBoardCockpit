@@ -5,6 +5,7 @@ import {
   type ConnectionsChangeReason,
   type IpcChannel,
   type IpcResult,
+  type TerminalNotice,
 } from '../shared/ipc-contract';
 import { appErrorToException, type AppErrorPayload } from '../shared/errors';
 import type { TagReading } from '../shared/tag-reading';
@@ -88,6 +89,12 @@ export const api: CockpitApi = {
     ipcRenderer.on(IPC.terminalData, handler);
     return () => ipcRenderer.off(IPC.terminalData, handler);
   },
+  onTerminalNotice: (cb) => {
+    const handler = (_e: IpcRendererEvent, sessionId: string, notice: TerminalNotice): void =>
+      cb(sessionId, notice);
+    ipcRenderer.on(IPC.terminalNotice, handler);
+    return () => ipcRenderer.off(IPC.terminalNotice, handler);
+  },
   onTerminalExit: (cb) => {
     const handler = (_e: IpcRendererEvent, sessionId: string, exitCode: number | null): void =>
       cb(sessionId, exitCode);
@@ -113,6 +120,14 @@ export const api: CockpitApi = {
   cardsCsp: (instanceId, detail) => invoke(IPC.cardsCsp, instanceId, detail),
   layoutGet: () => invoke(IPC.layoutGet),
   layoutSet: (state) => invoke(IPC.layoutSet, state),
+  // → **The default workbench again** ✓ (decision D15 ✓) — the reset returns
+  //   the state that was written ✓.
+  layoutResetDefault: () => invoke(IPC.layoutResetDefault),
+  // → **The sampling pauses on purpose** ✓ (a serial line carries one thing
+  //   at a time ✓) → the resume picks the connections of the same board ✓
+  //   and throws when nothing works ✓.
+  runtimePause: () => invoke(IPC.runtimePause),
+  runtimeResume: (exceptProfileId) => invoke(IPC.runtimeResume, exceptProfileId),
   setTheme: (theme) => invoke(IPC.themeSet, theme),
   workflowsRecent: () => invoke(IPC.workflowsRecent),
   workflowsCancel: (runId: string) => invoke(IPC.workflowsCancel, runId),

@@ -33,24 +33,42 @@ const strings = {
   detecting: { 'zh-Hans': '检测中…', en: 'Detecting…' },
   apply: { 'zh-Hans': '保存', en: 'Save' },
   applying: { 'zh-Hans': '写入中…', en: 'Writing…' },
-  notDetected: { 'zh-Hans': '未检测', en: 'Not detected' },
+  // → **The state and the placeholder were the same word ✗** — one word,
+  //   two meanings ✗ → the state tells the person what to do ✓, the
+  //   placeholder becomes a dash ✓.
+  notDetected: {
+    'zh-Hans': '还没有检测 —— 点「检测」查看这台电脑上的串口和 ADB 设备',
+    en: 'Not detected yet — press “Detect” to list the serial ports and ADB devices of this computer.',
+  },
   adbSerial: { 'zh-Hans': 'ADB 序列号', en: 'ADB serial' },
   address: { 'zh-Hans': 'IP 地址', en: 'IP address' },
   serialPort: { 'zh-Hans': '串口', en: 'Serial port' },
   key: { 'zh-Hans': 'SSH 私钥', en: 'SSH private key' },
-  detected: { 'zh-Hans': '探测到的', en: 'Detected' },
-  none: { 'zh-Hans': '未检测', en: 'Not detected' },
+  none: { 'zh-Hans': '—', en: '—' },
   noKey: { 'zh-Hans': '没有找到私钥', en: 'no private key found' },
   devices: { 'zh-Hans': 'ADB 设备', en: 'ADB devices' },
   model: { 'zh-Hans': '设备型号', en: 'Device model' },
   ports: { 'zh-Hans': '串口', en: 'Serial ports' },
-  answers: { 'zh-Hans': '有回应', en: 'answers' },
-  silent: { 'zh-Hans': '没回应', en: 'silent' },
-  saved: { 'zh-Hans': '已写入 {count} 个连接', en: 'Written into {count} connections' },
+  // → **One pair of words everywhere** ✓ (the wizard says answers ✓) — and
+  //   a port this application itself holds is **held** ✓, not "no answer" ✗
+  //   (R15: the wizard had marked it answers a minute before ✗).
+  answers: { 'zh-Hans': '已响应', en: 'Responds' },
+  silent: { 'zh-Hans': '无响应', en: 'No answer' },
+  busy: { 'zh-Hans': '被占用', en: 'Busy' },
+  busyTitle: {
+    'zh-Hans': '这个串口现在打不开：可能正被本应用的采样或终端占用，也可能是别的程序',
+    en: 'This serial port cannot be opened right now: it may be held by the sampling or the terminal of this application, or by another program.',
+  },
+  // → **"4 connections" said how many, not what** ✗ → the sentence names
+  //   what was written into them ✓.
+  saved: {
+    'zh-Hans': '已把串口、地址等写入这块开发板的 {count} 条连接',
+    en: 'The serial port, the address and the rest were written into the {count} connections of this board.',
+  },
   savedNone: { 'zh-Hans': '没有写入任何连接', en: 'Nothing was written' },
   noBoardPack: {
-    'zh-Hans': '未匹配板型',
-    en: 'No matching board pack',
+    'zh-Hans': '没有读到板子型号（需要 ADB 连上板子），暂时不能保存',
+    en: 'The board model was not read (it needs ADB connected to the board) — saving is not possible for now.',
   },
   failed: { 'zh-Hans': '失败：{detail}', en: 'Failed: {detail}' },
 } satisfies Record<string, Localised>;
@@ -90,7 +108,7 @@ export function BoardSetup({
         setAdbSerial(found.adbDevices[0]?.serial ?? '');
       }
       if (found.address !== null) setAddress(found.address);
-      const answering = found.ports.find((port) => port.answered);
+      const answering = found.ports.find((port) => port.state === 'answered');
       if (answering !== undefined) setSerialPort(answering.path);
     } catch (cause: unknown) {
       const detail = cause instanceof Error ? cause.message : String(cause);
@@ -186,9 +204,17 @@ export function BoardSetup({
               >
                 <option value="">{t(strings.none)}</option>
                 {detection.ports.map((port) => (
-                  <option key={port.path} value={port.path}>
+                  <option
+                    key={port.path}
+                    value={port.path}
+                    title={port.state === 'busy' ? t(strings.busyTitle) : undefined}
+                  >
                     {port.path}
-                    {port.answered ? ` · ${t(strings.answers)}` : ` · ${t(strings.silent)}`}
+                    {port.state === 'answered'
+                      ? ` · ${t(strings.answers)}`
+                      : port.state === 'busy'
+                        ? ` · ${t(strings.busy)}`
+                        : ` · ${t(strings.silent)}`}
                   </option>
                 ))}
               </select>

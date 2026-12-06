@@ -1,5 +1,6 @@
 import { StringDecoder } from 'node:string_decoder';
 import { makeError, type ErrorDetail } from '../../shared/errors';
+import type { TerminalNotice } from '../../shared/ipc-contract';
 import type { SessionLog } from '../logging/session-log';
 import type { ConnectionProfile } from '../profiles/schema';
 import { buildMarker, extractMarkerOutput, Session, TIMEOUT_EXIT_CODE } from './session';
@@ -173,7 +174,7 @@ export class SerialConnection implements Connection {
    */
   private sawData = false;
   /** The lines the host wants to show in the terminal ✓ */
-  private readonly notices: string[] = [];
+  private readonly notices: TerminalNotice[] = [];
 
   constructor(
     private readonly profile: ConnectionProfile,
@@ -417,13 +418,19 @@ export class SerialConnection implements Connection {
       await new Promise((resolve) => setTimeout(resolve, 40));
     }
     if (this.sawData) return;
-    this.notices.push(
-      `\r\n[the port ${port} opened, but nothing came back in 600 ms — the console of the board may be on another serial port; the board setup can find it]\r\n`,
-    );
+    // → **The person is told — by code** ✓ (`SILENT_PORT` with the port and
+    //   the wait ✓): the interface writes its own sentence ✓ and names both
+    //   real possibilities ✓ (the console may be on another port ✓ — or the
+    //   sampling / another terminal of this application is using this one ✓;
+    //   a serial port carries one thing at a time ✓ — "another program" alone
+    //   would send the person hunting for a process that is not there ✗).
+    //   It stays a notice ✓ (not an error ✓ — the port may be a device that
+    //   only speaks when spoken to ✓).
+    this.notices.push({ code: 'SILENT_PORT', params: { port, waitedMs: '600' } });
   }
 
-  /** The lines the host wants to show in the terminal ✓ */
-  drainNotices(): string[] {
+  /** What the host has to say about the terminal ✓ */
+  drainNotices(): TerminalNotice[] {
     const out = [...this.notices];
     this.notices.length = 0;
     return out;

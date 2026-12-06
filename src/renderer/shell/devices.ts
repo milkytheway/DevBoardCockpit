@@ -1,4 +1,7 @@
-import type { ConnectionInfo } from '../../shared/ipc-contract';
+import type { ConnectionInfo, TransportKind } from '../../shared/ipc-contract';
+import type { RuntimeStatus } from '../../shared/runtime-status';
+import type { ReadingTone } from './format';
+import type { Localised } from './i18n';
 
 /**
  * **The interface layer only knows boards** (the board and its connections
@@ -36,6 +39,12 @@ export interface Board {
   connectionCount: number;
   /** A user-added board can be removed; a shipped board cannot. */
   deletable: boolean;
+  /**
+   * **The fake board** (`AGENTS.md` §8 ✓ — the interface labels it as
+   * synthetic data on every screen ✓). A board whose connections do not say
+   * they are synthetic is a real board ✓.
+   */
+  synthetic: boolean;
 }
 
 /**
@@ -43,7 +52,9 @@ export interface Board {
  *
  * → **Only the connections bound to a board pack are kept** ✓ (**the local
  *   machine and the guest are not boards** ✓)
- * → **The current board comes first** ✓, the rest keep the input order ✓.
+ * → **The current board comes first** ✓, the rest keep the input order ✓ —
+ *   and **the synthetic board comes after every real board** ✓ (`AGENTS.md`
+ *   §8 ✓: the real boards are listed first, the fake one last ✓).
  * → **The name of a board is its `device_key`** ✓ (**not invented** ✓).
  */
 export function boardsOf(connections: readonly ConnectionInfo[]): Board[] {
@@ -59,6 +70,7 @@ export function boardsOf(connections: readonly ConnectionInfo[]): Board[] {
         current: connection.current,
         connectionCount: 1,
         deletable: connection.deletable === true,
+        synthetic: connection.synthetic === true,
       });
       continue;
     }
@@ -66,11 +78,109 @@ export function boardsOf(connections: readonly ConnectionInfo[]): Board[] {
     if (!entry.current && connection.current) entry.current = true;
     entry.connectionCount += 1;
     entry.deletable = entry.deletable && connection.deletable === true;
+    // **One synthetic connection makes the whole board synthetic** ✓ (all of
+    // its connections are the application's own invention ✓).
+    entry.synthetic = entry.synthetic || connection.synthetic === true;
   }
 
   const boards = [...byKey.values()];
-  // **The current board comes first** ✓ (**the rest keep the input order** ✓)
+  // **The current board comes first** ✓; among the rest **the real boards
+  // come before the synthetic one** ✓ (the fake board is last ✓).
   const currentFirst = boards.filter((board) => board.current);
   const rest = boards.filter((board) => !board.current);
-  return [...currentFirst, ...rest];
+  const real = rest.filter((board) => !board.synthetic);
+  const synthetic = rest.filter((board) => board.synthetic);
+  return [...currentFirst, ...real, ...synthetic];
+}
+
+/** How a sentence about the state of one board reads, and how loud it is. */
+export interface BoardStateText {
+  label: Localised;
+  tone: ReadingTone;
+}
+
+const BOARD_STATES = {
+  sampling: { 'zh-Hans': '采样中', en: 'Sampling' },
+  paused: { 'zh-Hans': '采样已暂停', en: 'Sampling paused' },
+  failed: { 'zh-Hans': '连接失败', en: 'Connection failed' },
+  notConnected: { 'zh-Hans': '未连接', en: 'Not connected' },
+} satisfies Record<string, Localised>;
+
+/**
+ * The state of one board, from the runtime's point of view ✓.
+ *
+ * → **Sampling / Sampling paused / Connection failed** — the runtime names
+ *   the connection it sits on (`profileId`) → only when that connection
+ *   belongs to **this board** does its state describe this board (a failure
+ *   on another board must not stain this one).
+ * → Everything else is **not connected** — the sampling is not on (never a
+ *   made-up state).
+ */
+export function boardStateOf(
+  board: Board,
+  runtime: RuntimeStatus | undefined,
+  connections: readonly ConnectionInfo[],
+): BoardStateText {
+  const onConnection =
+    runtime?.profileId === undefined
+      ? undefined
+      : connections.find((connection) => connection.id === runtime.profileId);
+  const onThisBoard =
+    onConnection !== undefined &&
+    onConnection.boardPack !== null &&
+    onConnection.deviceKey === board.deviceKey;
+  if (onThisBoard && runtime !== undefined) {
+    switch (runtime.state) {
+      case 'running':
+        return { label: BOARD_STATES.sampling, tone: 'ok' };
+      case 'paused':
+        return { label: BOARD_STATES.paused, tone: 'warn' };
+      case 'error':
+        return { label: BOARD_STATES.failed, tone: 'danger' };
+      default:
+        break;
+    }
+  }
+  return { label: BOARD_STATES.notConnected, tone: 'muted' };
+}
+
+/**
+ * The transports of one board, in connection order, without duplicates ✓.
+ *
+ * → A non-current board row shows these as its hint (Serial · ADB · SSH —
+ *   the ways this board can be reached).
+ */
+export function transportsOfBoard(
+  deviceKey: string,
+  connections: readonly ConnectionInfo[],
+): TransportKind[] {
+  const seen: TransportKind[] = [];
+  for (const connection of connections) {
+    if (connection.boardPack === null || connection.deviceKey !== deviceKey) continue;
+    if (!seen.includes(connection.transport)) seen.push(connection.transport);
+  }
+  return seen;
+}
+
+/**
+ * The transport the composite names for a board ✓.
+ *
+ * → The connection the runtime sits on ✓ (that is the one being sampled ✓) →
+ *   otherwise the board's current connection ✓ → otherwise its first one ✓ →
+ *   `null` when the board has no connection at all ✓.
+ */
+export function boardTransportOf(
+  board: Board,
+  runtime: RuntimeStatus | undefined,
+  connections: readonly ConnectionInfo[],
+): TransportKind | null {
+  const own = connections.filter(
+    (connection) => connection.boardPack !== null && connection.deviceKey === board.deviceKey,
+  );
+  const runtimeConnection =
+    runtime?.profileId === undefined
+      ? undefined
+      : own.find((connection) => connection.id === runtime.profileId);
+  const current = own.find((connection) => connection.current);
+  return (runtimeConnection ?? current ?? own[0])?.transport ?? null;
 }

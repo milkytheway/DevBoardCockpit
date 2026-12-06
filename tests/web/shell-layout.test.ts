@@ -7,9 +7,11 @@ function card(cardId: string, connectionId: string | null = null): CardInstanceI
   return {
     instanceId: `${cardId}-${connectionId ?? 'none'}`,
     cardId,
+    name: cardId,
     url: `cockpit://card/${cardId}-${connectionId ?? 'none'}/index.html`,
     connectionId,
     degraded: false,
+    unsupportedTags: [],
   };
 }
 

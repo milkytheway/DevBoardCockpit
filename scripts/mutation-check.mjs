@@ -2251,8 +2251,8 @@ const MUTATIONS = [
     apply: (s) =>
       replace(
         s,
-        '  const candidates = profiles.filter((profile) => deviceKeyOf(profile) === deviceKey);',
-        '  const candidates = profiles.filter((profile) => profile.id === deviceKey); // mutation: it is picked by connection, not by board',
+        '  const boardCandidates = profiles.filter((profile) => deviceKeyOf(profile) === deviceKey);',
+        '  const boardCandidates = profiles.filter((profile) => profile.id === deviceKey); // mutation: it is picked by connection, not by board',
       ),
   },
   {
@@ -2989,6 +2989,1115 @@ const MUTATIONS = [
         s,
         '        readHeld(name, deliver, () => stopped);',
         '        // readHeld(name, deliver, () => stopped); // mutation: the card waits for the next push',
+      ),
+  },
+
+  // ── The usability package of 2026-12-06: the host side ───────────
+  {
+    name: 'M274 the seed skips a card that is already placed for this connection (✓ one cell per (card, connection) ✓ — a reset or a re-seed stacked a second cell of one card ✗)',
+    file: 'src/shared/layout.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/layout-seed.test.ts'],
+    expect: '**a card that is already placed for this connection is skipped** (no second cell of the same card)',
+    apply: (s) =>
+      replace(
+        s,
+        '    const placed = units.some(\n      (u) => u.cardId === entry.cardId && u.connectionId === connectionId,\n    );\n    if (placed) continue;',
+        '    const placed = false; // mutation: the seed places a second cell of the same card',
+      ),
+  },
+  {
+    name: 'M275 the seed finds the first free spot (✓ no overlap ✓ — every card landed at the origin, five cards seeded onto each other ✗)',
+    file: 'src/shared/layout.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/layout-seed.test.ts'],
+    expect: '**no cell overlaps and every cell stays inside the 12 columns**',
+    apply: (s) =>
+      replace(
+        s,
+        '    const spot = firstFreeSpot(units, entry.w, entry.h);',
+        '    const spot = { x: 0, y: 0 }; // mutation: every card lands at the origin',
+      ),
+  },
+  {
+    name: 'M276 the seed only places cards of `DEFAULT_WORKBENCH` (✓ the closed default list ✓ — a tool or a random card was seeded by name ✗)',
+    file: 'src/shared/layout.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/layout-seed.test.ts'],
+    expect: '**a card that is not a candidate is never seeded** (tools are placed by hand)',
+    apply: (s) =>
+      replace(
+        s,
+        '  for (const entry of DEFAULT_WORKBENCH) {',
+        '  for (const entry of candidates.length > 0 ? candidates : DEFAULT_WORKBENCH) { // mutation: every candidate is seeded',
+      ),
+  },
+  {
+    name: 'M277 the seed trigger is file absence, never "units is empty" (✓ D15 ✓ — a user who removed every card got the defaults back on the next start ✗)',
+    file: 'src/main/cards/wiring.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/wiring.test.ts'],
+    expect: '**an existing file is never touched, even with zero units**',
+    apply: (s) =>
+      replace(
+        s,
+        '      if (layout.exists()) return false;',
+        '      if (layout.get().units.length > 0) return false; // mutation: the trigger is emptiness',
+      ),
+  },
+  {
+    name: 'M278 the seed candidates are filtered by the board pack (`missingTags`) (✓ — the first connect opened with cards that can only show "missing" ✗)',
+    file: 'src/main/cards/wiring.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/wiring.test.ts'],
+    expect: '**a card whose tags the pack does not provide is not seeded**',
+    apply: (s) =>
+      replace(
+        s,
+        '    .filter((c) => missingTags(c.manifest, pack).length === 0)',
+        '    .filter(() => true) // mutation: unsupported cards are seeded too',
+      ),
+  },
+  // → Re-derived on 2026-12-06 ✓: the proposal still quoted a variable
+  //   named `otherConnections` that the code had renamed to `kept` ✗ —
+  //   the mutation drops the kept cells, which is the same break ✓.
+  {
+    name: 'M279 `layoutResetDefault` keeps the cells of other connections and uninstalled cards (✓ — the reset wiped the whole book ✗)',
+    file: 'src/main/cards/wiring.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/wiring.test.ts'],
+    expect: 'reset replaces only the cells of the current connection',
+    apply: (s) =>
+      replace(
+        s,
+        '      const kept = previous.units.filter(\n        (u) =>\n          !(\n            installedIds.has(u.cardId) &&\n            (u.connectionId === connectionId || u.connectionId === null)\n          ),\n      );',
+        '      const kept: typeof previous.units = []; // mutation: the reset drops the kept cells',
+      ),
+  },
+  {
+    name: 'M280 `list()` carries the unsupported read patterns (✓ the fit channel of connections → page ✓ — an empty array lies about the fit ✗)',
+    file: 'src/main/cards/wiring.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/wiring.test.ts'],
+    expect: '**list() carries the display name and the unsupported patterns**',
+    apply: (s) =>
+      replace(
+        s,
+        '          unsupportedTags: missingTags(card.manifest, deps.packView()),',
+        '          unsupportedTags: [], // mutation: the host stops telling',
+      ),
+  },
+  {
+    name: 'M281 `degradation()` lists the unsupported patterns (✓ the contract of `cockpit.degradation()` ✓ — it only said "cannot be read right now" ✗)',
+    file: 'src/main/cards/tags-service.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/tags-service.test.ts', 'tests/unit/cards/wiring.test.ts'],
+    expect: '**a pattern the pack does not provide is listed as not_found** (the shape is stable)',
+    apply: (s) =>
+      replace(
+        s,
+        '    return [...listed, ...unsupported];',
+        '    return listed; // mutation: the unsupported patterns are not listed',
+      ),
+  },
+  {
+    name: 'M282 the permission filter still applies to the unsupported list (✓ the no-probe-channel rule ✓ — the card learned about a tag it has no permission for ✗)',
+    file: 'src/main/cards/tags-service.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/tags-service.test.ts'],
+    expect: '**the permission filter still applies to the unsupported list**',
+    apply: (s) =>
+      replace(
+        s,
+        '      .filter((pattern) => permissionCovers(this.perms, pattern))',
+        '      .filter(() => true) // mutation: the unsupported list bypasses the permission filter',
+      ),
+  },
+  {
+    name: 'M283 `connectionTarget` names where the connection points (✓ — the person could not tell which COM port / which serial / which host ✗)',
+    file: 'src/shared/layout.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/layout-seed.test.ts'],
+    expect: 'serial → the port',
+    apply: (s) =>
+      replace(
+        s,
+        "  if (transport === 'serial') return text('port');",
+        "  if (transport === 'serial') return ''; // mutation: the serial port is not named",
+      ),
+  },
+  {
+    name: 'M284 `pause()` keeps the board (`profileId`, `deviceKey`, `pack`) (✓ — a pause that cleared the identity turned "paused on this board" into "no board" ✗)',
+    file: 'src/main/tags/runtime.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/tags-runtime.test.ts', 'tests/unit/profiles/device-select.test.ts'],
+    expect: '**the state is paused, the board is kept, the port is closed**',
+    apply: (s) =>
+      replace(
+        s,
+        "    this.state = 'paused';\n    this.detail = undefined;\n    this.detailCode = undefined;",
+        "    this.profileId = undefined;\n    this.deviceKey = undefined;\n    this.pack = undefined;\n    this.state = 'idle'; // mutation: the pause behaves like a stop\n    this.detail = undefined;\n    this.detailCode = undefined;",
+      ),
+  },
+  {
+    name: 'M285 `pause()` releases the connection (✓ the close is awaited and shared ✓ — the terminal the person pauses for still hit a held COM port ✗)',
+    file: 'src/main/tags/runtime.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/tags-runtime.test.ts'],
+    expect: '**the state is paused, the board is kept, the port is closed** ✓',
+    apply: (s) =>
+      replace(
+        s,
+        "    this.closePromise ??= this.closeConnection().finally(() => {\n      this.closePromise = undefined;\n    });\n    return this.closePromise;\n  }\n\n  /** The snapshot of the current readings",
+        '    return Promise.resolve(); // mutation: the pause never closes the port\n  }\n\n  /** The snapshot of the current readings',
+      ),
+  },
+  {
+    name: 'M286 a paused runtime is not "already on it" (✓ — answering "reused" to a paused board left the sampling off forever ✗)',
+    file: 'src/main/profiles/device-select.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/profiles/device-select.test.ts'],
+    expect: '**a paused runtime on this board → it is restarted**',
+    apply: (s) =>
+      replace(
+        s,
+        '  if (current !== null && deps.isPaused?.() !== true && !avoid.has(current)) {',
+        '  if (current !== null && !avoid.has(current)) { // mutation: a paused runtime counts as "already on it"',
+      ),
+  },
+  {
+    name: 'M287 `avoidProfileIds` are tried last, never dropped (✓ — dropping the only connection of a board silently refused it ✗)',
+    file: 'src/main/profiles/device-select.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/profiles/device-select.test.ts'],
+    expect: '**an avoided connection that is the only one → it is still used**',
+    apply: (s) =>
+      replace(
+        s,
+        '  const candidates = [\n    ...boardCandidates.filter((p) => !avoid.has(p.id)),\n    ...boardCandidates.filter((p) => avoid.has(p.id)),\n  ];',
+        '  const candidates = boardCandidates.filter((p) => !avoid.has(p.id)); // mutation: the avoided connection is excluded',
+      ),
+  },
+  {
+    name: 'M288 the terminal refuses a serial connection the runtime is sampling (✓ D6/R9 ✓ — the person got a dead terminal on a held port instead of the named way out ✗)',
+    file: 'src/main/terminal/manager.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/terminal-manager.test.ts'],
+    expect: '**the runtime is sampling this profile → PORT_BUSY with the cause named**',
+    apply: (s) =>
+      replace(
+        s,
+        "      profile.transport === 'serial' &&\n      this.opts.isSamplingProfile?.(profileId) === true",
+        '      false // mutation: the sampled serial port accepts a terminal',
+      ),
+  },
+  {
+    name: 'M289 the start-up order tries connections with an open terminal last (✓ — the early backoff rounds burned on a candidate that cannot work ✗)',
+    file: 'src/main/tags/runtime.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/tags-runtime.test.ts'],
+    expect: '**the profile ids in `last` move to the end, the rest keep their order**',
+    apply: (s) =>
+      replace(
+        s,
+        '  return [\n    ...candidates.filter((c) => !lastIds.has(c.profileId)),\n    ...candidates.filter((c) => lastIds.has(c.profileId)),\n  ];',
+        '  return candidates; // mutation: the order ignores open terminals',
+      ),
+  },
+  {
+    name: 'M290 the detection carries `busy` through to `BoardDetection.ports` (✓ — a held port was shown as silent, and the fix is a completely different one ✗)',
+    file: 'src/main/board/detect.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/board/detect.test.ts'],
+    expect: '**portStatesOf carries answered / silent / busy through**',
+    apply: (s) =>
+      replace(
+        s,
+        "      : inList(probing.busy, port.path)\n        ? 'busy'\n        : 'silent',",
+        "      : 'silent', // mutation: a busy port is reported as silent",
+      ),
+  },
+
+  // ── The usability package of 2026-12-06: the built-in cards ──────
+  {
+    name: 'M291 a read the board pack does not provide **is said, not waited for** (✓ R8 ✓ — the thermal slot showed "…" and the waiting note forever ✗)',
+    file: 'cards/thermal/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/cards-current-value.test.tsx'],
+    expect: 'no waiting note remains',
+    apply: (s) =>
+      replace(
+        s,
+        "readDegradation(['temp.soc', 'temp.gpu', 'temp.npu'], render);",
+        "// readDegradation(['temp.soc', 'temp.gpu', 'temp.npu'], render); // mutation: the slot waits forever",
+      ),
+  },
+  {
+    name: 'M292 the identity card **names the missing reading** (✓ R8 ✓ — degradation is not silence ✗)',
+    file: 'cards/board-identity/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/cards-current-value.test.tsx'],
+    expect: 'the note names the board model',
+    apply: (s) =>
+      replace(
+        s,
+        "readDegradation(['board.model', 'cpu.governor', 'gpu.freq_hz'], render);",
+        "// readDegradation(['board.model', 'cpu.governor', 'gpu.freq_hz'], render); // mutation: the slot waits forever",
+      ),
+  },
+  // → Re-derived on 2026-12-06 ✓: the bare-note literal is a localised
+  //   string now, and this registry carries no Chinese → the branch is
+  //   disabled instead, which shows the false previous-value sentence ✗.
+  {
+    name: 'M293 the error note **does not claim a previous value that is not on screen** (✓ — the old card said "showing the previous value" while showing a dash ✗)',
+    file: 'cards/thermal/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/cards-current-value.test.tsx'],
+    expect: 'the bare read-failed note',
+    apply: (s) =>
+      replace(
+        s,
+        '      if (number === null || number === undefined) noteEl.textContent',
+        '      if (false) noteEl.textContent',
+      ),
+  },
+  // → Re-derived on 2026-12-06 ✓: the wrong dialect cannot be written here
+  //   (no Chinese in this registry) → the shared sentence is dropped ✗.
+  {
+    name: 'M294 the stale note is **the same data-age sentence in every card** (✓ — two cards said two dialects for one state ✗)',
+    file: 'cards/memory/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/cards-current-value.test.tsx'],
+    expect: 'the same data-age sentence in every card',
+    apply: (s) =>
+      replace(
+        s,
+        "else if (status === 'stale') noteEl.textContent = staleText(usage.at);",
+        "else if (status === 'stale') noteEl.textContent = ''; // mutation: the shared data-age sentence is gone",
+      ),
+  },
+  // → Re-derived on 2026-12-06 ✓: the branch is disabled (the note falls
+  //   through to the sampling-age sentence ✗) — the wrong word itself
+  //   cannot be written here (no Chinese in this registry).
+  {
+    name: 'M295 the unavailable note is **the cannot-read sentence in every card** (✓ — "not provided" and "cannot be read" were two words for one state ✗)',
+    file: 'cards/thermal/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/cards-current-value.test.tsx'],
+    expect: 'the same cannot-read sentence pattern in every card',
+    apply: (s) =>
+      replace(
+        s,
+        "else if (status === 'unavailable') noteEl.textContent",
+        "else if (status === 'unavailable' && false) noteEl.textContent",
+      ),
+  },
+  {
+    name: 'M296 the actions card **retries only on not_connected** (✓ — a permanent ok:false spun every 150 ms forever ✗)',
+    file: 'cards/board-actions/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/board-actions-card.test.tsx'],
+    expect: 'is not retried',
+    apply: (s) =>
+      replace(
+        s,
+        "      if (result && result.ok === false && result.reason === 'not_connected') {",
+        '      if (!result || result.ok === false) { // mutation: it spins on every failure',
+      ),
+  },
+  // → Re-derived on 2026-12-06 ✓: the labelled line itself carries the
+  //   localised words (no Chinese in this registry) → the whole note block
+  //   is disabled instead, which writes no labelled line ✗.
+  {
+    name: 'M297 the GPU/NPU status line **labels its three numbers** (✓ — it was three unlabelled numbers ✗)',
+    file: 'cards/gpu-npu/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/cards-current-value.test.tsx'],
+    expect: 'labels the three numbers',
+    apply: (s) =>
+      replace(
+        s,
+        '  if (noteEl) {',
+        '  if (false && noteEl) { // mutation: the labelled line is never written',
+      ),
+  },
+  {
+    name: 'M298 a live temperature reads **number, space, unit** (✓ "42 °C", not "42°C" — one unit rule in auxiliary text ✗)',
+    file: 'cards/board-hardware/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/board-hardware-card.test.tsx'],
+    expect: 'the live readings come out',
+    apply: (s) => replace(s, "    unit: ' °C',", "    unit: '°C',"), // mutation: the space is gone
+  },
+  {
+    name: 'M299 the model card keeps **the full string in the title** (✓ — the model was cut to an ellipsis at its declared size ✗)',
+    file: 'cards/board-identity/card.js',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/cards-current-value.test.tsx'],
+    expect: 'the full model stays in the title',
+    apply: (s) =>
+      replace(
+        s,
+        '      modelEl.title = model.value;',
+        '      // modelEl.title = model.value; // mutation: the full string is lost',
+      ),
+  },
+
+  // ── The usability package of 2026-12-06: the shell renderer ──────
+  {
+    name: 'M300 the picker trigger names **board · transport · state** (✓ D3 ✓ — the bare device_key said nothing about the board ✗)',
+    file: 'src/renderer/shell/DevicePicker.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/device-picker-view.test.tsx'],
+    expect: 'Sampling',
+    apply: (s) =>
+      replace(
+        s,
+        '              (() => {\n                const transport = boardTransportOf(currentBoard, runtime, connections);\n                return transport === null ? null : t(transportLabel(transport));\n              })(),',
+        '              null, // mutation: the transport is dropped from the trigger',
+      ),
+  },
+  {
+    name: 'M301 a runtime error on the board in use says **connection failed**, not "not connected" (✓ D3 ✓ — one word covered two different facts ✗)',
+    file: 'src/renderer/shell/devices.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/device-picker.test.ts'],
+    expect: 'Connection failed',
+    apply: (s) =>
+      replace(
+        s,
+        "      case 'error':\n        return { label: BOARD_STATES.failed, tone: 'danger' };",
+        "      case 'error':\n        return { label: BOARD_STATES.notConnected, tone: 'muted' }; // mutation: the failure is played down",
+      ),
+  },
+  {
+    name: 'M302 a paused sampling is **its own state** on the board (✓ D3 ✓ — the person paused it on purpose, it is not "not connected" ✗)',
+    file: 'src/renderer/shell/devices.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/device-picker.test.ts'],
+    expect: 'Sampling paused',
+    apply: (s) =>
+      replace(
+        s,
+        "      case 'paused':\n        return { label: BOARD_STATES.paused, tone: 'warn' };",
+        "      // case 'paused': // mutation: paused falls through to not connected",
+      ),
+  },
+  {
+    name: 'M303 the synthetic board is **listed after every real board** (✓ AGENTS.md §8 ✓ — the fake board won the race into the list ✗)',
+    file: 'src/renderer/shell/devices.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/device-picker.test.ts'],
+    expect: 'listed after every real board',
+    apply: (s) =>
+      replace(
+        s,
+        '  return [...currentFirst, ...real, ...synthetic];',
+        '  return [...currentFirst, ...synthetic, ...real]; // mutation: the fake board is not last',
+      ),
+  },
+  {
+    name: 'M304 a board whose connections say **synthetic** is marked synthetic (✓ AGENTS.md §8 ✓ — the label is the only honesty about the fake board ✗)',
+    file: 'src/renderer/shell/devices.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/device-picker.test.ts'],
+    expect: 'synthetic',
+    apply: (s) =>
+      replace(
+        s,
+        '        synthetic: connection.synthetic === true,',
+        '        synthetic: false, // mutation: the fake board is treated as a real board',
+      ),
+  },
+  {
+    name: 'M305 the picker row of the fake board carries the **synthetic tag and the honest title** (✓ D3 ✓)',
+    file: 'src/renderer/shell/DevicePicker.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/device-picker-view.test.tsx'],
+    expect: 'carries a synthetic tag',
+    apply: (s) =>
+      replace(
+        s,
+        '                  {board.synthetic ? (',
+        '                  {false && board.synthetic ? (',
+      ),
+  },
+  {
+    name: 'M306 the paused board row says **how to go on** (✓ D3 ✓ — "click to resume" is the sentence; without it the pause is a dead end ✗)',
+    file: 'src/renderer/shell/DevicePicker.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/device-picker-view.test.tsx'],
+    expect: 'click to resume',
+    apply: (s) =>
+      replace(
+        s,
+        "    if (isCurrent && runtimeOnBoard(deviceKey) && runtime?.state === 'paused') {\n      return t(strings.pausedHint);\n    }",
+        '    // mutation: the paused hint is gone\n    if (false) {\n      return t(strings.pausedHint);\n    }',
+      ),
+  },
+  {
+    name: 'M307 the status chip says the **paused** sentence (✓ D4 ✓ — a paused sampling read as the idle sentence ✗)',
+    file: 'src/renderer/shell/format.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-status.test.tsx'],
+    expect: 'Sampling paused',
+    apply: (s) =>
+      replace(
+        s,
+        "    case 'paused':",
+        "    case 'idle': // mutation: paused merged into idle",
+      ),
+  },
+  {
+    name: 'M308 the catalogue names a card what its **manifest names it** (✓ D5 ✓ — the hard-coded table lied about agent-written cards ✗)',
+    file: 'src/renderer/shell/nav.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-nav.test.ts'],
+    expect: 'the manifest carries one',
+    apply: (s) =>
+      replace(
+        s,
+        '      label: cardNameOf(card),',
+        '      label: look.name, // mutation: the manifest name is ignored',
+      ),
+  },
+  {
+    name: 'M309 a **placed row drops the card id** (✓ D5 ✓ — a truncated id under the placed mark was noise ✗)',
+    file: 'src/renderer/shell/nav.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-nav.test.ts'],
+    expect: 'id is dropped',
+    apply: (s) =>
+      replace(
+        s,
+        "      hint: isPlaced ? undefined : { 'zh-Hans': card.cardId, en: card.cardId },",
+        "      hint: { 'zh-Hans': card.cardId, en: card.cardId }, // mutation: the placed row keeps the id",
+      ),
+  },
+  {
+    name: 'M310 a card the board does not provide carries its **unsupported tags** (✓ D5 ✓ — the fit mark had nothing to show ✗)',
+    file: 'src/renderer/shell/nav.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-nav.test.ts'],
+    expect: 'unsupported tags',
+    apply: (s) =>
+      replace(
+        s,
+        '      unsupportedTags: card.unsupportedTags ?? [],',
+        '      unsupportedTags: [], // mutation: the fit mark loses its facts',
+      ),
+  },
+  {
+    name: 'M311 the **sampled serial port** is marked occupied and offers the two ways out (✓ D6/R9 ✓ — the row looked open while the port was held ✗)',
+    file: 'src/renderer/shell/nav.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-nav.test.ts'],
+    expect: 'marked occupied',
+    apply: (s) =>
+      replace(
+        s,
+        "      connection.current &&\n      ctx.runtime.state === 'running' &&\n      runtimeOnConnection(connection)\n    ) {",
+        '      false) { // mutation: the sampled serial port looks like a normal row',
+      ),
+  },
+  {
+    name: 'M312 **pause first, then open** (✓ D6 ✓ — the terminal opened on a port the sampling still held ✗)',
+    file: 'src/renderer/shell/nav.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-nav.test.ts'],
+    expect: 'pause → open',
+    apply: (s) =>
+      replace(
+        s,
+        '            await ctx.runtimePause?.();\n            ctx.onOpenSession(connection.id);',
+        '            ctx.onOpenSession(connection.id); // mutation: the terminal opens before the pause',
+      ),
+  },
+  {
+    name: 'M313 the paused connection shows the **muted chip and exactly one resume action**, no terminal (✓ D6 ✓ — resuming must not open a terminal ✗)',
+    file: 'src/renderer/shell/nav.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-nav.test.ts'],
+    expect: 'one resume action',
+    apply: (s) =>
+      replace(
+        s,
+        "    if (ctx.runtime.state === 'paused' && runtimeOnConnection(connection)) {",
+        '    if (false) { // mutation: the paused connection looks like a plain row',
+      ),
+  },
+  {
+    name: 'M314 open terminals are named by **transport and opening time**, never a hex id (✓ D6 ✓)',
+    file: 'src/renderer/shell/nav.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-nav.test.ts'],
+    expect: 'opening time, not the hex id',
+    apply: (s) =>
+      replace(
+        s,
+        "      hint:\n        openedAt === undefined\n          ? { 'zh-Hans': session.sessionId.slice(0, 8), en: session.sessionId.slice(0, 8) }\n          : { 'zh-Hans': clockTime(openedAt), en: clockTime(openedAt) },",
+        "      hint: { 'zh-Hans': session.sessionId.slice(0, 8), en: session.sessionId.slice(0, 8) }, // mutation: the hex id comes back",
+      ),
+  },
+  {
+    name: 'M315 the shell records **when a session was first seen** (✓ D6 ✓ — without it the time hint falls back to the hex id ✗)',
+    file: 'src/renderer/shell/data.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-nav.test.ts'],
+    expect: 'opening time, not the hex id',
+    apply: (s) =>
+      replace(
+        s,
+        '      openedAtRef.current.set(session.sessionId, Date.now());',
+        '      // openedAtRef.current.set(session.sessionId, Date.now()); // mutation: no opening time is recorded',
+      ),
+  },
+  // → Re-derived on 2026-12-06 ✓: the filter label is a localised pair now
+  //   (and this registry carries no Chinese) → the English half is mutated,
+  //   which breaks the sentence the filter is named by ✗.
+  {
+    name: 'M316 the library filter names **validation errors**, not the internal degraded word (✓ D5 ✓)',
+    file: 'src/renderer/shell/nav.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-nav.test.ts'],
+    expect: 'validation errors',
+    apply: (s) => replace(s, "en: 'Validation errors'", "en: 'Degraded'"), // mutation: the internal word is back
+  },
+  {
+    name: 'M317 the empty workbench offers the **default cards** (✓ D2 ✓ — a fresh board opened onto an empty grid ✗)',
+    file: 'src/renderer/shell/pages/WorkbenchPage.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-workbench-default.test.tsx'],
+    expect: 'default-cards button',
+    apply: (s) =>
+      replace(
+        s,
+        '            {showResetDefault ? (',
+        '            {false && showResetDefault ? (',
+      ),
+  },
+  {
+    name: 'M318 the reset offer follows **what the board provides** (✓ D2 ✓ — a board that provides none of the default cards got an offer full of "not provided" ✗)',
+    file: 'src/renderer/shell/cards.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-workbench-default.test.tsx'],
+    expect: 'hides the reset',
+    apply: (s) =>
+      replace(
+        s,
+        '    cards.some((card) => card.cardId === cardId && (card.unsupportedTags ?? []).length === 0),',
+        '    cards.some((card) => card.cardId === cardId), // mutation: unsupported defaults count as supported',
+      ),
+  },
+  {
+    name: 'M319 a command with a confirm sentence **asks first** (✓ D2 ✓ — the restore ran and the dragged positions were gone without a word ✗)',
+    file: 'src/renderer/shell/CommandPalette.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-palette-restore.test.tsx'],
+    expect: 'asks first',
+    apply: (s) =>
+      replace(
+        s,
+        '    if (command.confirm !== undefined) {',
+        '    if (false) { // mutation: the destructive command runs without asking',
+      ),
+  },
+  {
+    name: 'M320 a successful wizard run **lands the person on the workbench** (✓ D1 ✓ — the dialog closed and the person stayed where they were ✗)',
+    file: 'src/renderer/shell/Shell.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-app.test.tsx'],
+    expect: 'lands on the workbench',
+    apply: (s) =>
+      replace(
+        s,
+        "            goPage('workbench');",
+        "            // goPage('workbench'); // mutation: the person stays where they were",
+      ),
+  },
+  {
+    name: 'M321 restore-the-default-layout **resets through the host** (✓ D2 ✓ — the current layout came back and the reset was a lie ✗)',
+    file: 'src/renderer/shell/data.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-app.test.tsx'],
+    expect: 'restores directly',
+    apply: (s) =>
+      replace(
+        s,
+        '      .layoutResetDefault()',
+        '      .layoutGet() // mutation: nothing is reset, the current layout comes back',
+      ),
+  },
+  {
+    name: 'M322 Ctrl+K inside the terminal **is left to the terminal** (✓ D7 ✓ — kill-line in the board shell opened the palette ✗)',
+    file: 'src/renderer/shell/Shell.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-app.test.tsx'],
+    expect: 'left to the terminal',
+    apply: (s) =>
+      replace(
+        s,
+        "  return target instanceof Element && target.closest('.xterm') !== null;",
+        '  return false; // mutation: the shell swallows the terminal keys',
+      ),
+  },
+  {
+    name: 'M323 clicking a card title **opens the detail panel although the drag placeholder covers the card** (✓ D7 ✓ — 1 click out of 6 opened it ✗)',
+    file: 'src/renderer/shell/cards/CardShell.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/card-shell-click.test.tsx'],
+    expect: 'still selects and opens the detail',
+    apply: (s) =>
+      replace(
+        s,
+        '      if (travel > 4) return;',
+        '      if (travel > 0) return; // mutation: any movement counts as a drag',
+      ),
+  },
+  {
+    name: 'M324 **Escape closes the card menu** (✓ D7 ✓ — the keyboard stranded the menu open ✗)',
+    file: 'src/renderer/shell/cards/CardShell.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/card-shell-click.test.tsx'],
+    expect: 'closes on Escape',
+    apply: (s) =>
+      replace(
+        s,
+        "      if (event.key !== 'Escape') return;",
+        '      return; // mutation: Escape is ignored',
+      ),
+  },
+  {
+    name: 'M325 a failure line in the activity log carries the **localised sentence** (✓ D7 ✓ — a raw English message only ✗)',
+    file: 'src/renderer/shell/data.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-status.test.tsx'],
+    expect: 'localised sentence',
+    apply: (s) =>
+      replace(
+        s,
+        '  return `${envelope.code} · ${pick(errorText(envelope.code), locale)} · ${envelope.message}`;',
+        '  return `${envelope.code} · ${envelope.message}`; // mutation: the raw English line is back',
+      ),
+  },
+  {
+    name: 'M326 the placement log **quotes the card name**, not the id (✓ D5 ✓)',
+    file: 'src/renderer/shell/Shell.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-app.test.tsx'],
+    expect: 'quotes the card name',
+    apply: (s) =>
+      replace(
+        s,
+        "      log('info', t(strings.placedCard, { card: pick(cardNameOf(card), locale) }));",
+        "      log('info', t(strings.placedCard, { card: card.cardId })); // mutation: the log names the id",
+      ),
+  },
+
+  // ── The usability package of 2026-12-06: the first-use pages ─────
+  {
+    name: 'M327 a successful wizard run **hands the result to the shell** (✓ R3/R7 ✓ — the shell must make the added board the board in use ✗)',
+    file: 'src/renderer/shell/pages/WizardPage.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/wizard-page.test.tsx'],
+    expect: 'hands the result to onInstalled',
+    apply: (s) =>
+      replace(
+        s,
+        'onInstalled?.(outcome);',
+        'onInstalled?.(); // mutation: the payload is dropped',
+      ),
+  },
+  {
+    name: 'M328 the primary button of a success **closes the wizard onto the readings** (✓ R7 ✓ — the button went nowhere new ✗)',
+    file: 'src/renderer/shell/pages/WizardPage.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/wizard-page.test.tsx'],
+    expect: 'closes with the see-the-readings button',
+    // → No inline comment in a mutation — in JSX it would become button text
+    //   (the precedent of M224).
+    apply: (s) =>
+      replace(
+        s,
+        '<button type="button" className="btn btn--primary" onClick={onClose}>\n            {t(strings.seeReadings)}',
+        '<button type="button" className="btn btn--primary" onClick={onReset}>\n            {t(strings.seeReadings)}',
+      ),
+  },
+  {
+    name: 'M329 the ability line **is said once, on the first success** (✓ — said twice, it is noise ✗)',
+    file: 'src/renderer/shell/pages/WizardPage.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/wizard-page.test.tsx'],
+    expect: 'explained only the first time',
+    apply: (s) =>
+      replace(
+        s,
+        'setShowCapabilityNote(!explained.current);',
+        'setShowCapabilityNote(true); // mutation: every success explains itself again',
+      ),
+  },
+  {
+    name: 'M330 the host hints **lead the check list** (✓ — the host knows the situation best; the local table alone was shown ✗)',
+    file: 'src/renderer/shell/pages/WizardPage.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/wizard-page.test.tsx'],
+    expect: 'the host hints come first',
+    apply: (s) =>
+      replace(
+        s,
+        '  hostHints.forEach((hint, index) => add(`host-${index}`, plain(hint)));',
+        '  // hostHints.forEach((hint, index) => add(`host-${index}`, plain(hint))); // mutation: the host hints are dropped',
+      ),
+  },
+  {
+    name: 'M331 the host and the local hint tables **do not repeat one sentence** (✓ — the same check listed twice read as two checks ✗)',
+    file: 'src/renderer/shell/pages/WizardPage.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/wizard-page.test.tsx'],
+    expect: 'without duplicates',
+    apply: (s) =>
+      replace(
+        s,
+        'if (text.length === 0 || seen.has(text)) return;',
+        'if (text.length === 0) return; // mutation: the duplicate filter is gone',
+      ),
+  },
+  {
+    name: 'M332 an ADB no-response **never shows the baud-rate hint** (✓ — a serial-only hint sent the person hunting for a port that does not exist ✗)',
+    file: 'src/renderer/shell/pages/WizardPage.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/wizard-page.test.tsx'],
+    expect: 'never shows the baud-rate or serial-port hints',
+    apply: (s) =>
+      replace(
+        s,
+        ': [strings.hintNeedsPower, strings.hintCheckLink, strings.hintAdbInstalled];',
+        ': [strings.hintBaudFirst, strings.hintCloseAssistant]; // mutation: the serial hints leak onto the ADB line',
+      ),
+  },
+  {
+    name: 'M333 the wizard port list **names all three states** (✓ R15 ✓ — a port this application holds was listed as silent ✗)',
+    file: 'src/renderer/shell/pages/WizardPage.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/wizard-page.test.tsx'],
+    expect: 'with their three states',
+    // → No inline comment — JSX text (the precedent of M224).
+    apply: (s) =>
+      replace(
+        s,
+        "                          : candidate.state === 'busy'",
+        '                          : false',
+      ),
+  },
+  {
+    name: 'M334 while the wizard runs **Escape is swallowed** (✓ — unmounting left a running host with nowhere to put its result ✗)',
+    file: 'src/renderer/shell/BoardWizardDialog.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/wizard-dialog.test.tsx'],
+    expect: 'Escape, the overlay and the close button do nothing',
+    apply: (s) =>
+      replace(
+        s,
+        'if (busy) return;',
+        '// mutation: Escape closes anyway',
+      ),
+  },
+  {
+    name: 'M335 the dialog **learns that the wizard is running** (✓ — the disabled close button and the locked overlay hang on this flag ✗)',
+    file: 'src/renderer/shell/BoardWizardDialog.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/wizard-dialog.test.tsx'],
+    expect: 'Escape, the overlay and the close button do nothing',
+    apply: (s) =>
+      replace(
+        s,
+        '      setBusy(true);',
+        '      // setBusy(true); // mutation: the dialog never learns the wizard is running',
+      ),
+  },
+  {
+    name: 'M336 the setup port list **names the held port busy** (✓ R15 ✓ — the settings page said "no reply" for the port the runtime itself was sampling ✗)',
+    file: 'src/renderer/shell/BoardSetup.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/board-setup.test.tsx'],
+    expect: 'the port list names all three states',
+    // → No inline comment — JSX text (the precedent of M224).
+    apply: (s) =>
+      replace(
+        s,
+        "                      : port.state === 'busy'",
+        '                      : false',
+      ),
+  },
+  {
+    name: 'M337 over a serial line, "no file channel" **says why and what to use instead** (✓ fact S7 ✓ — a bare "unavailable" reads as broken ✗)',
+    file: 'src/renderer/files/FileBrowser.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/file-browser.test.tsx'],
+    expect: 'says why and what to do instead',
+    apply: (s) =>
+      replace(
+        s,
+        "{transport === 'serial' ? t(strings.noFileChannelSerial) : t(strings.noFileChannel)}",
+        '{t(strings.noFileChannel)}',
+      ),
+  },
+  {
+    name: 'M338 a failed listing **names the localised wording of the code, never the raw English** (✓ one failure, one surface ✓ — the raw message was printed inline ✗)',
+    file: 'src/renderer/files/FileBrowser.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/file-browser.test.tsx'],
+    expect: 'names the localised reason',
+    apply: (s) =>
+      replace(
+        s,
+        'setError(t(strings.listFailed, { path, reason }));',
+        'setError(String(err)); // mutation: the raw message is back inline',
+      ),
+  },
+  {
+    name: 'M339 an empty directory **says so** (✓ — an empty tree was indistinguishable from "still loading" ✗)',
+    file: 'src/renderer/files/FileBrowser.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/file-browser.test.tsx'],
+    expect: 'an empty directory says so',
+    apply: (s) =>
+      replace(
+        s,
+        '{!busy && remote.length === 0 ? (',
+        '{false && remote.length === 0 ? (',
+      ),
+  },
+  {
+    name: 'M340 the local file picker **says the chosen file once** (✓ — the native chrome said it twice in an unstyled widget ✗)',
+    file: 'src/renderer/files/FileBrowser.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/file-browser.test.tsx'],
+    expect: 'the chosen file is said once',
+    apply: (s) =>
+      replace(
+        s,
+        '          {selectedLocal ? (',
+        '          {false && selectedLocal ? (',
+      ),
+  },
+  {
+    name: 'M341 the endpoint failure line **carries the wording of its code** (✓ one failure, one surface ✓ — the inline line repeated the raw English ✗)',
+    file: 'src/renderer/shell/useFileEndpoint.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/file-endpoint.test.tsx'],
+    expect: 'with the code of the failure',
+    apply: (s) =>
+      replace(
+        s,
+        "t(envelope.code === 'INTERNAL' ? strings.reasonInDialog : errorText(envelope.code))",
+        't(strings.reasonInDialog)',
+      ),
+  },
+  {
+    name: 'M342 a log entry **that is not from today carries its date** (✓ — the morning after, a time-only stamp cannot say which day it was ✗)',
+    file: 'src/renderer/shell/pages/LogsPage.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/logs-page.test.tsx'],
+    expect: 'carries its date',
+    apply: (s) =>
+      replace(
+        s,
+        'return sameDay ? date.toLocaleTimeString() : date.toLocaleString();',
+        'return date.toLocaleTimeString(); // mutation: every stamp is time-only',
+      ),
+  },
+  {
+    name: 'M343 every log row **has a copy button** (✓ — the person must be able to hand `<time> <level> <message>` to whoever is asked next ✗)',
+    file: 'src/renderer/shell/pages/LogsPage.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/logs-page.test.tsx'],
+    expect: 'copies time, level and message',
+    // → No inline comment — JSX attribute value (the precedent of M224).
+    apply: (s) =>
+      replace(
+        s,
+        'aria-label={t(strings.copyRow)}',
+        'aria-label="copy"',
+      ),
+  },
+
+  // ── The usability package of 2026-12-06: the wizard landing and the notices ──
+  {
+    name: 'M344 the landing of the wizard **reports a sampling that could not start through the one exit** (✓ — the failure was silent ✗)',
+    file: 'src/main/wizard/land.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/wizard-land.test.ts'],
+    expect: 'a sampling that cannot start is reported through the one exit',
+    apply: (s) =>
+      replace(
+        s,
+        'deps.reportFailure(deps.toPayload(err));',
+        '// mutation: the failure is not reported',
+      ),
+  },
+  {
+    name: 'M345 the landing of the wizard answers **"added" even when the sampling did not start** (✓ it never rethrows ✓ — the person would have run the wizard again and added the board twice ✗)',
+    file: 'src/main/wizard/land.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/wizard-land.test.ts'],
+    expect: 'a failure that is not an application error is narrowed, not thrown back',
+    apply: (s) =>
+      replace(
+        s,
+        '    return { started: false };',
+        '    throw err; // mutation: the failure is thrown back',
+      ),
+  },
+  {
+    name: 'M346 a kept cell **does not push the default cards away** (✓ it is parked below the default workbench ✓ — "restore the default layout" promised exactly those positions ✗)',
+    file: 'src/main/cards/wiring.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/wiring.test.ts'],
+    expect: 'a kept cell that sits where a default card belongs does not push the default cards away',
+    apply: (s) =>
+      replace(
+        s,
+        'bottom > 0 && unit.y < bottom ? { ...unit, y: unit.y + bottom } : unit',
+        'unit',
+      ),
+  },
+  {
+    name: 'M347 a notice of the link **goes out by its code to the interface** (✓ — the notice never reached the terminal ✗)',
+    file: 'src/main/terminal/manager.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/terminal-notices.test.ts'],
+    expect: 'with a notice listener: the notice goes out by its code',
+    apply: (s) =>
+      replace(
+        s,
+        'if (this.noticeCbs.length > 0) {',
+        'if (false) { // mutation: the notice never goes out',
+      ),
+  },
+  {
+    name: 'M348 **the sentence of a host notice is written by the interface** (✓ the hook delivers it into the terminal ✓ — the host never phrases a sentence of the interface ✓)',
+    file: 'src/renderer/shell/useTerminal.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/terminal-notice.test.tsx'],
+    expect: 'the sentence of the interface is written into the terminal of that session',
+    apply: (s) =>
+      replace(
+        s,
+        '        ? api.onTerminalNotice((sessionId, notice) => {\n            deliver(sessionId, `\\r\\n[${noticeText(notice, localeRef.current)}]\\r\\n`);\n          })',
+        '        ? api.onTerminalNotice(() => {\n            // mutation: the sentence is never written into the terminal\n          })',
+      ),
+  },
+  // → Re-derived on 2026-12-06 ✓: the sentence itself is localised (and
+  //   this registry carries no Chinese) → the whole wording call is replaced,
+  //   which loses the port, the wait and both possibilities at once ✗.
+  {
+    name: 'M349 the notice **names the port, the wait and both real possibilities** (✓ — a one-word lie about a silent port ✗)',
+    file: 'src/renderer/shell/terminal-notice.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/terminal-notice.test.tsx'],
+    expect: 'names the port, the wait and both real possibilities, in Chinese',
+    apply: (s) =>
+      replace(
+        s,
+        'return interpolate(pick(strings.silentPort, locale), { port: notice.params.port, ms: notice.params.waitedMs });',
+        "return 'notice'; // mutation: the sentence is gone",
+      ),
+  },
+  {
+    name: 'M350 the renderer\'s list of default cards **is the host\'s list** (✓ — a hand copy named another card and the offer lied about the fit ✗)',
+    file: 'src/renderer/shell/cards.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-workbench-default.test.tsx'],
+    expect: 'the list is the list the host seeds',
+    apply: (s) =>
+      replace(
+        s,
+        'DEFAULT_WORKBENCH.map((entry) => entry.cardId)',
+        "['cpu-usage', 'core-load', 'gpu-npu', 'memory', 'thermal']",
+      ),
+  },
+  // ── The board picker keeps its lines (found on the screenshot of 2026-12-06:
+  //    the row was one flex line with a second line and a tag in it, inside a
+  //    menu held to the width of the trigger → every part was squeezed into
+  //    vertical text) ──
+  {
+    name: 'M351 the row of a board **has a first line of its own** (✓ — the key, the tags and the hint as items of one flex line were written vertically ✗)',
+    file: 'src/renderer/shell/DevicePicker.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/device-picker-view.test.tsx'],
+    expect: 'the row has a first line',
+    apply: (s) =>
+      replace(
+        s,
+        '<span className="device-picker__line">',
+        '<span className="device-picker__line-gone"> // mutation: the first line is no longer marked',
+      ),
+  },
+  {
+    name: 'M352 the row **falls back to one flex line when its grid is taken away** (✓ — the second line stood beside the first ✗)',
+    file: 'src/renderer/shell/visual.css',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/device-picker-view.test.tsx'],
+    expect: 'the first line may shrink',
+    apply: (s) =>
+      replace(
+        s,
+        '.device-picker__board {\n  display: grid;',
+        '.device-picker__board { // mutation: the row is the flex line of the item again',
+      ),
+  },
+  {
+    name: 'M353 the key of a board **never breaks inside itself** (✓ — a key that wraps is read as three boards ✗)',
+    file: 'src/renderer/shell/visual.css',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/device-picker-view.test.tsx'],
+    expect: 'nothing in the row breaks inside itself',
+    apply: (s) =>
+      replace(
+        s,
+        '.device-picker__key {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  font-family: var(--cockpit-font-mono);\n  font-size: 12px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}',
+        '.device-picker__key {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  font-family: var(--cockpit-font-mono);\n  font-size: 12px;\n  text-overflow: ellipsis; // mutation: the key may wrap\n}',
+      ),
+  },
+  {
+    name: 'M354 the menu **is as wide as its widest line needs** (✓ — held to the width of the trigger, a row with a tag and a hint did not fit ✗)',
+    file: 'src/renderer/shell/visual.css',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/device-picker-view.test.tsx'],
+    expect: 'the menu is as wide as its widest line needs',
+    apply: (s) =>
+      replace(
+        s,
+        '  width: max-content;\n  min-width: max(210px, 100%);',
+        '  min-width: max(210px, 100%); // mutation: held to the width of the trigger again',
+      ),
+  },
+  // ── "Sample on another connection" really moves the sampling (measured on
+  //    the real board on 2026-12-06: "already on it" answered before the
+  //    avoided connection was put last, so nothing moved and the terminal that
+  //    was opened right after failed with PORT_BUSY) ──
+  {
+    name: 'M355 "sample on another connection": **a running runtime on the avoided connection is moved** (✓ — "already on it" kept it there and the port was never released ✗)',
+    file: 'src/main/profiles/device-select.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/profiles/device-select.test.ts'],
+    expect: 'the sampling moves to another connection of the board',
+    apply: (s) =>
+      replace(
+        s,
+        "  if (current !== null && deps.isPaused?.() !== true && !avoid.has(current)) {",
+        "  if (current !== null && deps.isPaused?.() !== true) { // mutation: already on it, whatever was avoided",
+      ),
+  },
+  // ── The actions of a sidebar row stand under the row (found on the real
+  //    board on 2026-12-06: they were drawn on top of the row's state chip) ──
+  {
+    name: 'M356 the actions of a row **are laid out by the sheet, not by an inline style** (✓ — a `100 %` basis in a line that cannot wrap squeezed the row away ✗)',
+    file: 'src/renderer/shell/Secondary.tsx',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-secondary-actions.test.tsx'],
+    expect: 'they come after the row button',
+    apply: (s) =>
+      replace(
+        s,
+        '<div className="secondary__item-actions">',
+        "<div className=\"secondary__item-actions\" style={{ flex: '1 0 100%', display: 'flex', gap: 4 }}>",
+      ),
+  },
+  {
+    name: 'M357 a row that carries actions **wraps** (✓ — in one line the actions and the row fought for the same width ✗)',
+    file: 'src/renderer/shell/visual.css',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-secondary-actions.test.tsx'],
+    expect: 'a row that has actions wraps',
+    apply: (s) =>
+      replace(
+        s,
+        '.secondary__row:has(.secondary__item-actions) {\n  flex-wrap: wrap;\n  row-gap: 6px;\n}',
+        '.secondary__row:has(.secondary__item-actions) { // mutation: the row does not wrap\n  row-gap: 6px;\n}',
+      ),
+  },
+  {
+    name: 'M358 the row of the sampled serial port **does not write its port twice** (✓ — the label carried it and the hint repeated it ✗)',
+    file: 'src/renderer/shell/nav.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-nav.test.ts'],
+    expect: 'is marked occupied and offers',
+    apply: (s) =>
+      replace(
+        s,
+        "      item.hint = undefined;\n      item.state = { tone: 'warn', label: strings.occupied, title: strings.occupiedTitle };",
+        "      item.state = { tone: 'warn', label: strings.occupied, title: strings.occupiedTitle }; // mutation: the hint repeats the port",
+      ),
+  },
+  {
+    name: 'M359 the paused row **does not write its port twice either** (✓ — the same line twice says nothing ✗)',
+    file: 'src/renderer/shell/nav.ts',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-nav.test.ts'],
+    expect: 'the paused connection shows a muted chip',
+    apply: (s) =>
+      replace(
+        s,
+        "      item.hint = undefined;\n      item.state = { tone: 'muted', label: strings.paused, title: strings.pausedTitle };",
+        "      item.state = { tone: 'muted', label: strings.paused, title: strings.pausedTitle }; // mutation: the hint repeats the port",
+      ),
+  },
+  // ── A returning person gets the workbench back (measured on the real board
+  //    on 2026-12-06: the session before ended on the serial port, the next
+  //    launch sampled ADB → the work area was empty, the cells stayed on the
+  //    connection of the session before) ──
+  {
+    name: 'M360 a new process: **the first board it samples takes the cells of the session before** (✓ — cells left on another connection stayed there, and the work area was empty ✗)',
+    file: 'src/main/cards/wiring.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/wiring.test.ts'],
+    expect: 'the cells the session before left on another connection come back',
+    apply: (s) =>
+      replace(
+        s,
+        '          layout.follow(connectionId);\n          firstConnectionTaken = true;',
+        '          firstConnectionTaken = true; // mutation: the cells of the session before stay where they are',
+      ),
+  },
+  {
+    name: 'M361 `follow` **binds every cell to the connection that is sampled** (✓ — a cell that keeps its old connection matches no card ✗)',
+    file: 'src/main/cards/layout.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/cards/layout.test.ts'],
+    expect: 'every cell follows the first connection that is sampled',
+    apply: (s) =>
+      replace(
+        s,
+        '      unit.connectionId === to ? unit : { ...unit, connectionId: to },',
+        '      unit, // mutation: nothing follows',
+      ),
+  },
+  // ── The label of a row is not cut to make room for its state chip (the real
+  //    board, 2026-12-06: "Serial · COM3" was cut to "Serial · C…") ──
+  {
+    name: 'M362 a state chip that does not fit beside the label **goes to the line under it** (✓ — the label was cut first ✗)',
+    file: 'src/renderer/shell/visual.css',
+    check: ['npx', 'vitest', 'run', '--project', 'web', 'tests/web/shell-secondary-actions.test.tsx'],
+    expect: 'a state chip that does not fit beside the label',
+    apply: (s) =>
+      replace(
+        s,
+        '.secondary__label-row {\n  display: flex;\n  flex-wrap: wrap;',
+        '.secondary__label-row { // mutation: one line, the label gives way\n  display: flex;',
       ),
   },
 ];

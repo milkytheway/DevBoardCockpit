@@ -30,9 +30,11 @@ const strings = {
  *
  * The whole title bar is the drag handle (react-grid-layout's
  * `draggableHandle`), and it is also the "open the detail panel" target.
- * react-grid-layout's drag routine swallows the `click` event, so the click
- * is detected here from the pointer travel: down and up within a few pixels
- * means a click, anything further means a drag.
+ * react-grid-layout's drag routine swallows the `click` event — and its drag
+ * placeholder covers the pressed card the moment the button goes down — so
+ * the click is detected from the pointer travel with the release listened
+ * for on `window`: down and up within a few pixels means a click (wherever
+ * the release landed), anything further means a drag.
  *
  * `data-cockpit-drag-handle` / `data-card-id` are the e2e hooks the layout
  * test looks for, and they must stay on this element.
@@ -69,9 +71,83 @@ export function CardShell({
       if (menuRef.current?.contains(event.target as Node)) return;
       setMenuOpen(false);
     };
+    // **Escape closes it too** — a menu that only closes on an outside
+    // click strands the keyboard.
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      setMenuOpen(false);
+    };
     window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [menuOpen]);
+
+  // ── The click that shares the element with the drag ──
+  //
+  // The whole title bar is react-grid-layout's `draggableHandle`, and the
+  // moment the button goes down the layout renders its drag placeholder
+  // (z-index: 2) **over** the pressed card — a `pointerup` bound on the
+  // handle itself lands on the placeholder and never fires (measured on
+  // 2026-12-06: the detail opened in 1 click out of 6).
+  //
+  // → So the release is listened for on `window`: wherever it lands, it
+  //   fires. Travel ≤ 4 px means a click; anything longer was a drag, and
+  //   the drag behaviour of react-grid-layout is untouched.
+  // → The listeners remove themselves after one use, and `pointercancel`
+  //   (the system taking the pointer away) cancels the pending click.
+  // → The two handlers are **created once** and read the latest props
+  //   through a ref — the unmount cleanup has to remove exactly the
+  //   listener that was added, so the identity must never change.
+  const implRef = useRef({ info, onSelect, onOpenDetail });
+  implRef.current = { info, onSelect, onOpenDetail };
+  const listenersRef = useRef<{ up: (event: PointerEvent) => void; cancel: () => void } | null>(
+    null,
+  );
+  if (listenersRef.current === null) {
+    const cancel = (): void => {
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      downRef.current = null;
+    };
+    const up = (event: PointerEvent): void => {
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      const down = downRef.current;
+      downRef.current = null;
+      if (down === null) return;
+      const travel = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+      if (travel > 4) return;
+      const current = implRef.current;
+      current.onSelect(current.info);
+      current.onOpenDetail(current.info);
+    };
+    listenersRef.current = { up, cancel };
+  }
+
+  useEffect(
+    () => () => {
+      // Unmount while a press is pending → the window listeners must not stay.
+      const listeners = listenersRef.current;
+      if (listeners === null) return;
+      window.removeEventListener('pointerup', listeners.up);
+      window.removeEventListener('pointercancel', listeners.cancel);
+    },
+    [],
+  );
+
+  const onHandlePointerDown = (event: React.PointerEvent): void => {
+    // Only the primary button starts a click; the travel guard keeps
+    // everything longer than a click a drag.
+    if (event.button !== 0) return;
+    const listeners = listenersRef.current;
+    if (listeners === null) return;
+    downRef.current = { x: event.clientX, y: event.clientY };
+    window.addEventListener('pointerup', listeners.up);
+    window.addEventListener('pointercancel', listeners.cancel);
+  };
 
   return (
     <section
@@ -85,21 +161,7 @@ export function CardShell({
           data-cockpit-drag-handle="true"
           data-card-id={info.cardId}
           aria-label={`${t(strings.cardHandle)} · ${pick(look.name, locale)}`}
-          onPointerDown={(event) => {
-            downRef.current = { x: event.clientX, y: event.clientY };
-          }}
-          onPointerUp={(event) => {
-            const down = downRef.current;
-            downRef.current = null;
-            if (down === null) return;
-            const travel = Math.hypot(event.clientX - down.x, event.clientY - down.y);
-            if (travel > 4) return;
-            onSelect(info);
-            onOpenDetail(info);
-          }}
-          onPointerCancel={() => {
-            downRef.current = null;
-          }}
+          onPointerDown={onHandlePointerDown}
         >
           <span className="cockpit-card__grip" aria-hidden>
             ⋮⋮

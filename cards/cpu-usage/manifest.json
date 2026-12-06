@@ -4,7 +4,7 @@
   "id": "cpu-usage",
   "name": "CPU 占用率",
   "version": "3.0.0",
-  "description": "CPU 总占用 + 每核分布；读 cpu.usage / cpu.core.*.usage / cpu.core.*.cluster",
+  "description": "CPU 的总占用和每个核心的占用分布",
   "entry": "index.html",
   "requires": {
     "tags": ["cpu.usage"]

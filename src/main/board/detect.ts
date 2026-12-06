@@ -274,3 +274,33 @@ export async function probeSerialPorts(
   }
   return { answering, silent, busy };
 }
+
+/** The state of one serial port in the detection ✓ (`BoardDetection.ports` ✓) */
+export type SerialPortState = 'answered' | 'silent' | 'busy';
+
+/**
+ * **All three truths of the probe travel to the interface** ✓.
+ *
+ * → `probeSerialPorts` separates answering / silent / busy ✓ — but the
+ *   `board:detect` handler used to keep **only** the answering ones ✗ → a
+ *   busy port (the most interesting one ✓ — it may be the right port ✓,
+ *   held by this application's own sampling ✓ or by another program ✓)
+ *   looked like a port that does not exist ✗.
+ * → The ports keep **their own order** ✓ (the order the machine lists them
+ *   in ✓) → a port none of the lists speaks about stays `silent` ✓ (no
+ *   state is invented ✓).
+ */
+export function portStatesOf(
+  ports: readonly { path: string }[],
+  probing: { answering: readonly string[]; silent: readonly string[]; busy: readonly string[] },
+): { path: string; state: SerialPortState }[] {
+  const inList = (list: readonly string[], path: string): boolean => list.includes(path);
+  return ports.map((port) => ({
+    path: port.path,
+    state: inList(probing.answering, port.path)
+      ? 'answered'
+      : inList(probing.busy, port.path)
+        ? 'busy'
+        : 'silent',
+  }));
+}

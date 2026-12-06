@@ -32,6 +32,9 @@
  * readable (v2 contributes the copy of the current view).
  */
 
+/** Type only (the transport names) — no runtime import, so no cycle with `ipc-contract` */
+import type { TransportKind } from './ipc-contract';
+
 /** One cell of the layout */
 export interface LayoutUnit {
   /** The card id */
@@ -113,6 +116,112 @@ export function isLayoutUnit(raw: unknown): raw is LayoutUnit {
 /** An empty layout (the main area is empty — you place the cards yourself) */
 export function emptyLayout(now = 0): LayoutState {
   return { version: 3, units: [], density: 'comfortable', promoted: null, updatedAt: now };
+}
+
+/**
+ * **The default workbench** (decision D15: seed once).
+ *
+ * → A new user used to get an empty grid ✗ — the first connect showed an
+ *   empty main area and the person had to discover the card catalogue by
+ *   themselves ✗.
+ * → These are the shipped cards, in the order they are seeded (row 0 fills
+ *   left to right ✓). Only the sizes are named here — whether a card is
+ *   actually placed is decided by the host (is it installed ✓ · does the
+ *   current board pack provide everything it reads ✓).
+ * → Tools are **never** seeded — they are placed by hand ✓.
+ */
+export const DEFAULT_WORKBENCH: readonly {
+  readonly cardId: string;
+  readonly w: number;
+  readonly h: number;
+}[] = [
+  { cardId: 'cpu-usage', w: 5, h: 3 },
+  { cardId: 'memory', w: 4, h: 3 },
+  { cardId: 'thermal', w: 3, h: 3 },
+  { cardId: 'gpu-npu', w: 4, h: 3 },
+  { cardId: 'board-identity', w: 4, h: 3 },
+];
+
+/** The grid has 12 columns (the layout contract — `LayoutUnit.x + w` stays inside them) */
+const GRID_COLUMNS = 12;
+
+/**
+ * **The seed of the default workbench** — a pure function.
+ *
+ * → `kept` (the cells of other connections and of cards that are not
+ *   candidates) stay first, unchanged ✓.
+ * → Then, for every `DEFAULT_WORKBENCH` entry that has a candidate, in that
+ *   order — skipped when `kept` already holds a cell for
+ *   `(cardId, connectionId)` — a cell of the entry's size at the **first free
+ *   spot** on the 12-column grid (scan y from 0 upward, x from 0 to 12−w,
+ *   against the kept cells and the already seeded ones).
+ * → A card that is not in `DEFAULT_WORKBENCH` is never seeded (tools are
+ *   placed by hand ✓).
+ */
+export function seedLayout(
+  kept: readonly LayoutUnit[],
+  candidates: readonly { cardId: string; w: number; h: number }[],
+  connectionId: string | null,
+): LayoutUnit[] {
+  const units: LayoutUnit[] = kept.map((u) => ({ ...u }));
+  const wanted = new Map(candidates.map((c) => [c.cardId, c]));
+  for (const entry of DEFAULT_WORKBENCH) {
+    if (!wanted.has(entry.cardId)) continue;
+    // **Already placed for this connection → skip** (one cell per
+    // `(cardId, connectionId)` — contract `spec/03` §7.8)
+    const placed = units.some(
+      (u) => u.cardId === entry.cardId && u.connectionId === connectionId,
+    );
+    if (placed) continue;
+    const spot = firstFreeSpot(units, entry.w, entry.h);
+    units.push({
+      cardId: entry.cardId,
+      connectionId,
+      x: spot.x,
+      y: spot.y,
+      w: entry.w,
+      h: entry.h,
+    });
+  }
+  return units;
+}
+
+/** The first spot where a `w×h` rectangle fits (y from 0 upward, x from 0 to 12−w) */
+function firstFreeSpot(occupied: readonly LayoutUnit[], w: number, h: number): { x: number; y: number } {
+  for (let y = 0; ; y += 1) {
+    for (let x = 0; x <= GRID_COLUMNS - w; x += 1) {
+      const hits = occupied.some(
+        (u) => x < u.x + u.w && u.x < x + w && y < u.y + u.h && u.y < y + h,
+      );
+      if (!hits) return { x, y };
+    }
+  }
+}
+
+/**
+ * **Where the connection points** ✓ (`ConnectionInfo.target` ✓).
+ *
+ * → serial → the port ✓ ("COM3" ✓) · adb → the device serial ✓ ·
+ *   ssh → the host ✓ (user@host or host ✓) · local and unknown → "" ✓.
+ * → It lives here because both sides read it (the host fills the list ✓ and
+ *   the renderer shows it ✓) — a second copy in main would drift ✗.
+ */
+export function connectionTarget(
+  transport: TransportKind,
+  options: Record<string, unknown>,
+): string {
+  const text = (key: string): string => {
+    const value = options[key];
+    return typeof value === 'string' ? value : '';
+  };
+  if (transport === 'serial') return text('port');
+  if (transport === 'adb') return text('serial');
+  if (transport === 'ssh') {
+    const host = text('host');
+    const user = text('username');
+    return host.length > 0 && user.length > 0 ? `${user}@${host}` : host;
+  }
+  return '';
 }
 
 /**

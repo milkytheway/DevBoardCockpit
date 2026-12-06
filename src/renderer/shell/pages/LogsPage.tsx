@@ -1,6 +1,6 @@
 import type { ActivityEntry, ActivityLevel } from '../types';
 import { useT, type Localised } from '../i18n';
-import { ListIcon } from '../Icons';
+import { CopyIcon, ListIcon } from '../Icons';
 
 /**
  * **Interface wording** —— every string the user can read is in this table ✓.
@@ -17,6 +17,7 @@ const strings = {
   levelError: { 'zh-Hans': '错误', en: 'Error' },
   emptyTitle: { 'zh-Hans': '还没有记录', en: 'Nothing recorded yet' },
   emptyFilterTitle: { 'zh-Hans': '这个筛选下没有记录', en: 'Nothing recorded under this filter' },
+  copyRow: { 'zh-Hans': '复制这一条', en: 'Copy this entry' },
 } satisfies Record<string, Localised>;
 
 /**
@@ -34,6 +35,19 @@ const LEVEL_LABEL: Record<ActivityLevel, Localised> = {
   error: strings.levelError,
 };
 
+/**
+ * The stamp of an entry.
+ *
+ * → **A time alone says nothing the morning after** ✗ — the page is opened
+ *   the next day and 「14:03:22」 cannot say *which* day a failure happened
+ *   ✓ → an entry that is not from today carries its date ✓.
+ */
+function stampOf(at: number): string {
+  const date = new Date(at);
+  const sameDay = date.toDateString() === new Date().toDateString();
+  return sameDay ? date.toLocaleTimeString() : date.toLocaleString();
+}
+
 export function LogsPage({
   activity,
   filter,
@@ -44,6 +58,19 @@ export function LogsPage({
   const t = useT();
   const shown = filter === 'all' ? activity : activity.filter((entry) => entry.level === filter);
   const errors = activity.filter((entry) => entry.level === 'error').length;
+
+  /** `<time> <level> <message>` — the row as it reads, for whoever is asked next. */
+  const copyRow = (stamp: string, level: ActivityLevel, message: string): void => {
+    const clipboard = navigator.clipboard;
+    if (!clipboard?.writeText) return;
+    // Failures stay silent — a clipboard that refuses to copy must not turn
+    // the log page into the second failure it reports.
+    void clipboard.writeText(`${stamp} ${t(LEVEL_LABEL[level])} ${message}`).then(
+      () => undefined,
+      () => undefined,
+    );
+  };
+
   return (
     <div className="page page--logs">
       <header className="page-head">
@@ -65,16 +92,32 @@ export function LogsPage({
         </div>
       ) : (
         <ol className="log-list">
-          {shown.map((entry) => (
-            <li key={entry.id} className={`log-row log-row--${entry.level}`}>
-              <span className={`log-row__rail live-dot--${entry.level === 'error' ? 'danger' : entry.level === 'warn' ? 'warn' : 'ok'}`} aria-hidden />
-              <span className={`log-row__level log-row__level--${entry.level}`}>
-                {t(LEVEL_LABEL[entry.level])}
-              </span>
-              <span className="log-row__message">{entry.message}</span>
-              <time className="log-row__time mono">{new Date(entry.at).toLocaleTimeString()}</time>
-            </li>
-          ))}
+          {shown.map((entry) => {
+            const stamp = stampOf(entry.at);
+            return (
+              <li key={entry.id} className={`log-row log-row--${entry.level}`}>
+                <span className={`log-row__rail live-dot--${entry.level === 'error' ? 'danger' : entry.level === 'warn' ? 'warn' : 'ok'}`} aria-hidden />
+                <span className={`log-row__level log-row__level--${entry.level}`}>
+                  {t(LEVEL_LABEL[entry.level])}
+                </span>
+                <span className="log-row__message">{entry.message}</span>
+                {/* The stamp and its copy button share the last grid cell —
+                    the row itself keeps its four columns. */}
+                <span className="log-row__meta" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <time className="log-row__time mono">{stamp}</time>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn--quiet"
+                    aria-label={t(strings.copyRow)}
+                    title={t(strings.copyRow)}
+                    onClick={() => copyRow(stamp, entry.level, entry.message)}
+                  >
+                    <CopyIcon size={12} />
+                  </button>
+                </span>
+              </li>
+            );
+          })}
         </ol>
       )}
     </div>

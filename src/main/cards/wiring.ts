@@ -18,6 +18,9 @@ import type { CardInstanceInfo, CardRequest, CardResponse } from '../../shared/i
 import type { ErrorReporter } from '../../shared/errors';
 import { normalizeLayout } from '../../shared/layout';
 import type { LayoutState } from '../../shared/layout';
+import { DEFAULT_WORKBENCH, emptyLayout, seedLayout } from '../../shared/layout';
+import { missingTags } from './state';
+import type { PackView } from '../tags/pack-view';
 import type { ThemeName } from '../../shared/theme/seed';
 import { IPC } from '../../shared/ipc-contract';
 import { existsSync, readFileSync } from 'node:fs';
@@ -50,6 +53,15 @@ export interface CardWiringDeps {
   broadcast: (channel: string, ...args: unknown[]) => void;
   /** The current connection (in v1 there is only one) */
   currentConnectionId: () => string | null;
+  /**
+   * **The view of the current board pack** (`null` = no board connected —
+   * nothing is judged then, never guessed).
+   *
+   * → It decides twice: which cards are **supported** (the seed candidates ✓
+   *   · `list().unsupportedTags` ✓) and which read patterns a card learns
+   *   about through `degradation()` ✓.
+   */
+  packView: () => PackView | null;
   /** The identity of the current connection (for `capabilities()`) */
   connectionInfo?: (connectionId: string | null) => { label: string; transport: string } | null;
   /** The permission set of this card (manifest + authorised) */
@@ -133,6 +145,32 @@ export interface CardWiring {
    *   2026-11-21 ✓).
    */
   layoutRebind: (from: string | null, to: string | null) => void;
+  /**
+   * **The default workbench, seeded once** (decision D15 ✓).
+   *
+   * → The trigger is the **absence of the layout file** ✓ — never "units is
+   *   empty" ✗ (a user who deliberately removed every card must not get them
+   *   back ✓ — file absence happens once per data directory ✓).
+   * → The candidates are the installed cards of `DEFAULT_WORKBENCH` whose
+   *   read patterns the current board pack all provides ✓ (a card the board
+   *   cannot feed is not placed ✗).
+   * → `true` = the file was written (the caller announces it ✓ — the
+   *   renderer re-reads cards, connections and layout on the event ✓);
+   *   `false` = the file was already there, nothing was touched ✓.
+   */
+  layoutSeedIfAbsent: () => boolean;
+  /**
+   * **The default workbench again, on demand** (the reset of the current
+   * connection's workbench ✓).
+   *
+   * → The cells bound to the current connection — and the `null`-bound cells
+   *   of installed cards (they describe the current view ✓) — are replaced
+   *   by a fresh seed ✓.
+   * → The cells of other connections and of uninstalled cards are kept ✓
+   *   (it is a reset of **this** board's workbench ✓, not of the book ✓).
+   * → Writes and returns the state ✓.
+   */
+  layoutResetDefault: () => LayoutState;
   /** Discovers the cards again (hot plug) */
   refresh: () => void;
   /** Attributes a CSP violation to the runtime log of a card */
@@ -173,6 +211,17 @@ export function createCardWiring(deps: CardWiringDeps): CardWiring {
    *   another channel ✓ · the person switches the board ✓).
    */
   let lastConnectionId: string | null = null;
+  /**
+   * **Has a board been connected in this process yet?** ✓
+   *
+   * → The first one takes the cells of the session before ✓ (`follow` ✓):
+   * the session before ended on some connection ✓ and its cells stayed there
+   * ✓ → a launch that samples another connection of the board ✓ found no
+   * cell of its own ✗ → the work area of a returning person was empty ✗
+   * (measured on the real board on 2026-12-06 ✓: the sampling had been moved
+   * to the serial port ✓, the next launch sampled ADB ✓ → "no cards yet" ✗).
+   */
+  let firstConnectionTaken = false;
   /** card id → the current instance id (used to notice "the instance changed") */
   const instanceByCard = new Map<string, string>();
 
@@ -198,6 +247,13 @@ export function createCardWiring(deps: CardWiringDeps): CardWiring {
     ...(deps.bootLogFor === undefined ? {} : { bootLogFor: deps.bootLogFor }),
     ...(deps.onError === undefined ? {} : { onError: deps.onError }),
     connectionInfo: deps.connectionInfo,
+    // → **The unsupported read patterns of this card** ✓ (the pack does not
+    //   provide them at all ✓) — derived from its own `permissions.read` ✓,
+    //   so the permission filter of `degradation()` still holds ✓.
+    unsupportedFor: (cardId) => {
+      const card = registry.cards().find((c) => c.cardId === cardId);
+      return card === undefined ? [] : missingTags(card.manifest, deps.packView());
+    },
   });
 
   const cardProtocol = createCardProtocol({
@@ -242,7 +298,12 @@ export function createCardWiring(deps: CardWiringDeps): CardWiring {
       //   the board by hand ✗, and the board that connects **on its own** at
       //   start ✗ — the usual case ✓ — left the cells on the old connection ✗).
       if (connectionId !== lastConnectionId) {
-        layout.rebind(lastConnectionId, connectionId);
+        if (!firstConnectionTaken && connectionId !== null) {
+          layout.follow(connectionId);
+          firstConnectionTaken = true;
+        } else {
+          layout.rebind(lastConnectionId, connectionId);
+        }
         lastConnectionId = connectionId;
       }
       const out: CardInstanceInfo[] = [];
@@ -259,9 +320,15 @@ export function createCardWiring(deps: CardWiringDeps): CardWiring {
         out.push({
           instanceId,
           cardId: card.cardId,
+          // **The display name of the manifest** — only the host can read it ✓
+          name: card.manifest.name,
           url,
           connectionId,
           degraded: card.issues.some((i) => i.severity === 'error'),
+          // → **Which read patterns the current board pack does not provide** ✓
+          //   (`[]` when everything is provided ✓ · or when no board is
+          //   connected — `missingTags` does not judge without a pack ✓).
+          unsupportedTags: missingTags(card.manifest, deps.packView()),
           // **The default size the card declares for itself** (the layout.w/h of the manifest) —
           // the page uses it when it places the card in the main area (the wish of the author, the host can read the manifest)
           ...(card.manifest.layout === undefined
@@ -301,6 +368,55 @@ export function createCardWiring(deps: CardWiringDeps): CardWiring {
     //   ② when storing, **do not lose the cells of the cards that are not installed** (a card that is uninstalled and installed again keeps its position)
     layoutGet: () => layout.get(),
     layoutRebind: (from, to) => layout.rebind(from, to),
+    layoutSeedIfAbsent: () => {
+      // → **File absence is the trigger** ✓ — once per data directory ✓
+      //   (never "units is empty" ✗ — that would undo a deliberate cleanup ✗).
+      if (layout.exists()) return false;
+      const pack = deps.packView();
+      const state: LayoutState = {
+        ...emptyLayout(now()),
+        units: seedLayout([], seedCandidates(registry, pack), deps.currentConnectionId()),
+      };
+      layout.set(state);
+      return true;
+    },
+    layoutResetDefault: () => {
+      const connectionId = deps.currentConnectionId();
+      const installedIds = new Set(registry.cards().map((c) => c.cardId));
+      const previous = layout.get();
+      // → **Only the current view is replaced** ✓ — the cells of **installed**
+      //   cards bound to the current connection ✓ plus their `null`-bound
+      //   cells ✓ (the page edits exactly those ✓). The cells of other
+      //   connections ✓ and of uninstalled cards ✓ (kept for their return ✓,
+      //   whatever connection they carry ✓) stay.
+      const kept = previous.units.filter(
+        (u) =>
+          !(
+            installedIds.has(u.cardId) &&
+            (u.connectionId === connectionId || u.connectionId === null)
+          ),
+      );
+      // → **The default positions are the default positions** ✓ — the seed is
+      //   laid out on an empty grid ✓ (measured while reviewing, 2026-12-06:
+      //   a kept cell that sat where a default card belongs pushed the
+      //   default cards aside ✗ — and "restore the default layout" promises
+      //   exactly those positions ✓).
+      const seeded = seedLayout([], seedCandidates(registry, deps.packView()), connectionId);
+      // → **The kept cells are parked below the default workbench** ✓ — the
+      //   ones that reach into it move down by its height ✓ (their order and
+      //   their column stay ✓; a cell that is already below it does not move ✓).
+      const bottom = seeded.reduce((lowest, unit) => Math.max(lowest, unit.y + unit.h), 0);
+      const parked = kept.map((unit) =>
+        bottom > 0 && unit.y < bottom ? { ...unit, y: unit.y + bottom } : unit,
+      );
+      const state: LayoutState = {
+        ...previous,
+        units: [...seeded, ...parked],
+        updatedAt: now(),
+      };
+      layout.set(state);
+      return state;
+    },
     layoutSet: (input) => {
       const connectionId = deps.currentConnectionId();
       const installedCards = registry.cards();
@@ -352,6 +468,31 @@ export function createCardWiring(deps: CardWiringDeps): CardWiring {
 /** The key of a layout unit (`(cardId, connectionId)`) */
 function layoutKey(cardId: string, connectionId: string | null): string {
   return `${cardId}::${connectionId ?? ''}`;
+}
+
+/**
+ * **The cards the default workbench may place** (decision D15 ✓).
+ *
+ * → Installed ✓ · named in `DEFAULT_WORKBENCH` ✓ · **every read pattern the
+ *   current board pack provides** ✓ (`missingTags` empty ✓ — a card the
+ *   board cannot feed is not placed ✗; no board connected → nothing is
+ *   judged ✓ and the pack-less `null` passes every card ✓).
+ * → The size is the manifest's own (`layout.w/h` ✓ — the wish of the author;
+ *   the seed uses the size of the `DEFAULT_WORKBENCH` entry ✓).
+ */
+function seedCandidates(
+  registry: CardRegistry,
+  pack: PackView | null,
+): { cardId: string; w: number; h: number }[] {
+  return registry
+    .cards()
+    .filter((c) => DEFAULT_WORKBENCH.some((entry) => entry.cardId === c.cardId))
+    .filter((c) => missingTags(c.manifest, pack).length === 0)
+    .map((c) => ({
+      cardId: c.cardId,
+      w: c.manifest.layout?.w ?? 3,
+      h: c.manifest.layout?.h ?? 2,
+    }));
 }
 
 /** The static files of the shell (`cockpit://app/…`) */

@@ -483,6 +483,58 @@ export class TagRuntime {
     return this.closePromise;
   }
 
+  /**
+   * Pause: **the sampling lets the port go, the board stays** ✓.
+   *
+   * ── Why it exists ──
+   *
+   * A serial line carries one thing at a time (AGENTS.md §6): the person who
+   * wants to open a terminal on the port the runtime samples has to be able
+   * to let the sampling go first. Without a pause the terminal is simply
+   * dead (the port is held), and the panels keep sampling a wire the person
+   * cannot use.
+   *
+   * ── What it does — and what it deliberately does not ──
+   *
+   * → **Like `stop()`** ✓: the scheduler is stopped ✓, the store is cleared
+   *   ✓ (the interface must not show numbers nobody samples ✓), the
+   *   subscription is cancelled ✓, and the connection is closed with the
+   *   **same awaited, shared close** as `stop()` ✓ (N25 ✓ — a second
+   *   `pause()`/`stop()`/`start()` joins the close that is in flight ✓).
+   * → **The board is kept** ✓ — `profileId` ✓, `deviceKey` ✓ and `pack` ✓
+   *   stay, and the state becomes `paused` ✓ (not `idle` ✓): the board is
+   *   still the current one ✓, the resume picks its connections again ✓ and
+   *   the interface can say "paused on this board" ✓.
+   * → **A later `start()` needs no special case** ✓ — it already awaits
+   *   `stop()` and overwrites the identity ✓ (the commit happens on success
+   *   only ✓), so a failed restart after a pause leaves **no** board ✓,
+   *   exactly like any other failed start ✓.
+   * → **`stop()` keeps clearing everything** ✓ — the pause is not a way to
+   *   keep claiming a board the runtime is not talking to ✓.
+   */
+  pause(): Promise<void> {
+    this.scheduler?.stop();
+    this.scheduler = undefined;
+    // → **The store is cleared first, then the subscription is cancelled** ✓
+    //   (the same order as `stop()` ✓ — the listeners have to hear that the
+    //   readings are gone ✓).
+    this.store.clear();
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.sampler = undefined;
+    // → **The identity stays** ✓ (this is the difference from `stop()` ✓):
+    //   `profileId` ✓ · `deviceKey` ✓ · `pack` ✓.
+    this.state = 'paused';
+    this.detail = undefined;
+    this.detailCode = undefined;
+    // → **The close is awaited and shared** ✓ (the same promise as `stop()`
+    //   ✓ — whoever comes next joins it ✓).
+    this.closePromise ??= this.closeConnection().finally(() => {
+      this.closePromise = undefined;
+    });
+    return this.closePromise;
+  }
+
   /** The snapshot of the current readings (a late subscriber sees the current numbers through it) */
   readings(): TagReading[] {
     return this.store.all();
@@ -576,16 +628,28 @@ export const RETRY_BACKOFF_MS: readonly number[] = [2000, 5000, 10000, 30000];
  *   person is on ✗ — found on 2026-11-21 ✓).
  *   → The rule lives here ✓ (not in the electron entry point ✓) so that it
  *   can be **tested** ✓.
+ * → **`last` moves candidates to the end** ✓ (the order changes ✓, the
+ *   candidates stay ✓) — a connection that carries an **open terminal** ✓
+ *   cannot be opened by the runtime anyway ✓ (a serial port carries one
+ *   thing at a time ✓) → trying it first burns the early rounds on a
+ *   candidate that cannot work ✗ → the ones that may work come first ✓.
  */
 export function pickCandidates(
   profiles: ConnectionProfile[],
-  options: { exclude?: readonly string[] } = {},
+  options: { exclude?: readonly string[]; last?: readonly string[] } = {},
 ): RuntimeCandidate[] {
   const excluded = new Set(options.exclude ?? []);
-  return profiles
+  const lastIds = new Set(options.last ?? []);
+  const candidates = profiles
     .filter((p) => p.board_pack != null)
     .filter((p) => !excluded.has(p.id))
     .map((p) => ({ profileId: p.id, profile: p }));
+  // **A stable partition**: the not-avoided ones first (in their order ✓),
+  // then the avoided ones (in their order ✓).
+  return [
+    ...candidates.filter((c) => !lastIds.has(c.profileId)),
+    ...candidates.filter((c) => lastIds.has(c.profileId)),
+  ];
 }
 
 /**

@@ -8,6 +8,7 @@
  * just wrote still looks intentional.
  */
 import type { Localised } from './i18n';
+import { DEFAULT_WORKBENCH } from '../../shared/layout';
 
 export type CardTone = 'blue' | 'violet' | 'green' | 'amber' | 'cyan' | 'rose' | 'slate';
 
@@ -45,7 +46,10 @@ export interface CardLook {
 const LOOKS: Record<string, CardLook> = {
   'cpu-usage': {
     name: { 'zh-Hans': 'CPU 占用', en: 'CPU usage' },
-    note: { 'zh-Hans': '总占用 · 8 核分布', en: 'Total usage · across 8 cores' },
+    // **The note describes the card, not one board** — the card draws a bar
+    // per core it is given, and a board can have any number of cores. A
+    // hard-coded core count of 8 was wrong on every other board.
+    note: { 'zh-Hans': '总占用 · 每核分布', en: 'Total usage · per core' },
     icon: 'cpu',
     tone: 'blue',
     group: { 'zh-Hans': '性能', en: 'Performance' },
@@ -177,4 +181,59 @@ export function cardToneVar(tone: CardTone): string {
     default:
       return 'var(--cockpit-text-dim)';
   }
+}
+
+/**
+ * The reading cards the **default layout** places — the ones the "Set up
+ * the default cards" button puts on the workbench. Display metadata, like `LOOKS` above: the host owns
+ * the default layout itself (`layoutResetDefault`); the renderer only needs
+ * to know which of those cards *read* something, to decide whether the
+ * offer is worth showing on the board that is connected.
+ *
+ * → **It is the host's list, not a copy** ✓ (`DEFAULT_WORKBENCH` in
+ *   `shared/layout.ts` ✓): measured while integrating (2026-12-06), a hand
+ *   copy here named another card → the button could be hidden on a board
+ *   the host would have laid out ✓, or shown for a layout that stays empty ✗.
+ */
+export const DEFAULT_READING_CARDS: readonly string[] = DEFAULT_WORKBENCH.map((entry) => entry.cardId);
+
+/** The slice of a card instance the fit decision needs. */
+export interface CardFitInfo {
+  cardId: string;
+  /**
+   * The read patterns this board's pack does not provide
+   * (`CardInstanceInfo.unsupportedTags`; a host that does not send the field
+   * yet is treated as "all provided" — no information means no complaint).
+   */
+  unsupportedTags?: string[];
+}
+
+/**
+ * Is at least one of the default reading cards supported by this board?
+ *
+ * → **No board connected** (no card info at all) → **yes** ✓ — the offer is
+ *   shown ✓.
+ * → **Every default reading card lacks its tags on this board** → **no** ✓ —
+ *   placing them would fill the workbench with "not provided" readings.
+ * → A supported card that is **not** a default reading card does not count ✓ —
+ *   the button offers the *default* cards ✓.
+ */
+export function hasSupportedDefaultCard(cards: readonly CardFitInfo[]): boolean {
+  return DEFAULT_READING_CARDS.some((cardId) =>
+    cards.some((card) => card.cardId === cardId && (card.unsupportedTags ?? []).length === 0),
+  );
+}
+
+/**
+ * The name a card is shown under, in both languages ✓.
+ *
+ * → **The manifest's display name first** ✓ (the card author's word ✓) → the
+ *   built-in wording of `cards.ts` only when the manifest does not carry a
+ *   name ✓ (an empty name counts as no name ✓). A manifest name is one
+ *   string, so it is the same word in both locales ✓.
+ */
+export function cardNameOf(card: { cardId: string; name?: string }): Localised {
+  const manifestName = typeof card.name === 'string' ? card.name.trim() : '';
+  if (manifestName.length > 0) return { 'zh-Hans': manifestName, en: manifestName };
+  return cardLook(card.cardId).name;
 }

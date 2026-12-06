@@ -33,8 +33,13 @@ export interface WizardPageProps {
   run: (input: WizardRequest) => Promise<WizardRunResult>;
   /** Reads the serial ports of this machine; the card sets no path by hand. */
   detect?: () => Promise<BoardDetection>;
-  /** Called once after a pack lands, so the shell can refresh connections/cards. */
-  onInstalled?: () => void;
+  /**
+   * Called once after a pack lands, **with the result** — the shell refreshes
+   * connections/cards and makes the added board the board in use before the
+   * panel is shown, so the primary button (see the readings) lands on a
+   * workbench that has something on it.
+   */
+  onInstalled?: (result: WizardRunResult) => void;
   /** Closes the independent setup surface. */
   onClose?: () => void;
   /**
@@ -56,9 +61,8 @@ const strings = {
   title: { 'zh-Hans': '添加开发板', en: 'Add board' },
 
   // ── Stage track ──
-  stageParameters: { 'zh-Hans': '详情', en: 'Details' },
+  stageParameters: { 'zh-Hans': '填写参数', en: 'Parameters' },
   stageConnecting: { 'zh-Hans': '连接', en: 'Connect' },
-  stageFirstTruth: { 'zh-Hans': '建立连接', en: 'Connect' },
   stageMetaOps: { 'zh-Hans': '检测开发板能力', en: 'Detect capabilities' },
   stageGenerate: { 'zh-Hans': '生成板卡配置', en: 'Generate board profile' },
   stageResult: { 'zh-Hans': '结果', en: 'Result' },
@@ -85,7 +89,6 @@ const strings = {
   resultOk: { 'zh-Hans': '开发板已添加', en: 'Board added' },
   resultPortUnopenable: { 'zh-Hans': '无法打开串口', en: 'Cannot open the serial port' },
   resultNoReply: { 'zh-Hans': '开发板无响应', en: 'The board did not respond' },
-  resultConnectionDead: { 'zh-Hans': '连接未建立', en: 'Connection not established' },
   // → **The connection failed** ✓ — and it is not a serial port ✓ (the ADB
   //   line has none ✓) → the title has to say so ✓.
   resultConnectionFailed: { 'zh-Hans': '连接失败', en: 'The connection failed' },
@@ -98,13 +101,13 @@ const strings = {
     'zh-Hans': '关闭占用该串口的程序',
     en: 'Close the program holding the serial port',
   },
+  hintSelfOccupied: {
+    'zh-Hans': '本应用可能正在该串口上采样或开着终端 —— 先暂停采样或关闭终端再试',
+    en: 'This application may be sampling on this serial port or have a terminal open — pause the sampling or close the terminal and try again.',
+  },
   hintPortCloseIt: {
     'zh-Hans': '重新连接开发板',
     en: 'Connect again',
-  },
-  hintPortConfirmDebug: {
-    'zh-Hans': '确认开发板调试串口',
-    en: 'Choose the debug serial port',
   },
   hintBaudFirst: {
     'zh-Hans': '波特率设为 1500000',
@@ -155,7 +158,8 @@ const strings = {
 
   // ── Form ──
   boardDetails: { 'zh-Hans': '设备信息', en: 'Device' },
-  detectedBoard: { 'zh-Hans': '检测结果', en: 'Detected' },
+  detectedBoard: { 'zh-Hans': '已识别的板型', en: 'Recognised board' },
+  detectingModel: { 'zh-Hans': '正在识别…', en: 'Identifying…' },
   connectionDetails: { 'zh-Hans': '连接参数', en: 'Connection' },
   howToConnect: { 'zh-Hans': '连接方式', en: 'Method' },
   channelGroup: { 'zh-Hans': '连接方式', en: 'Connection method' },
@@ -164,13 +168,25 @@ const strings = {
   serialNone: { 'zh-Hans': '未检测到串口', en: 'No serial port found' },
   detectFailed: { 'zh-Hans': '检测失败：{reason}', en: 'The detection failed: {reason}' },
   serialAnswers: { 'zh-Hans': '已响应', en: 'Responds' },
+  serialSilent: { 'zh-Hans': '无响应', en: 'No answer' },
+  // → **A port this application holds is not "no answer"** ✓ (R15: the
+  //   settings page reported "no reply" for the port the application itself
+  //   was sampling ✗) → it says what is true: the port cannot be opened ✓.
+  serialBusy: { 'zh-Hans': '被占用', en: 'Busy' },
+  busyPortTitle: {
+    'zh-Hans': '这个串口现在打不开：可能正被本应用的采样或终端占用，也可能是别的程序',
+    en: 'This serial port cannot be opened right now: it may be held by the sampling or the terminal of this application, or by another program.',
+  },
   refreshPorts: { 'zh-Hans': '刷新串口', en: 'Refresh serial ports' },
   baudRate: { 'zh-Hans': '波特率', en: 'Baud rate' },
-  start: { 'zh-Hans': '建立连接', en: 'Connect' },
-  starting: { 'zh-Hans': '正在连接…', en: 'Connecting…' },
+  // → **One step, said plainly** ✓ — this one call detects, identifies and
+  //   lays out ✓; the old label (establish the connection) promised less
+  //   than the step did ✓.
+  start: { 'zh-Hans': '开始添加', en: 'Add the board' },
+  starting: { 'zh-Hans': '正在添加…', en: 'Adding the board…' },
 
   // ── Failure and retry ──
-  didNotStart: { 'zh-Hans': '未启动', en: 'Did not start' },
+  didNotStart: { 'zh-Hans': '未能开始', en: 'Could not start' },
   wizardNotFinished: { 'zh-Hans': '添加开发板失败', en: 'Could not add the board' },
   retry: { 'zh-Hans': '重试', en: 'Retry' },
   adjust: { 'zh-Hans': '修改参数', en: 'Edit parameters' },
@@ -178,14 +194,20 @@ const strings = {
 
   // ── Success ──
   done: { 'zh-Hans': '已完成', en: 'Done' },
-  countAvailable: { 'zh-Hans': '项可用', en: 'available' },
+  countAvailable: { 'zh-Hans': '项能力正常', en: 'working' },
   countUnavailable: { 'zh-Hans': '项不可用', en: 'unavailable' },
-  initialPack: { 'zh-Hans': '初始配置', en: 'Initial profile' },
-  packLandedAt: { 'zh-Hans': '配置目录', en: 'Profile directory' },
+  // → **A count of what** ✓ — the first success explains itself once ✓.
+  capabilitiesNote: {
+    'zh-Hans': '这些是板子的基础读写能力',
+    en: 'These are the basic read and write abilities of the board.',
+  },
+  packChip: { 'zh-Hans': '板子配置', en: 'Board profile' },
+  packChipMatched: { 'zh-Hans': '应用自带的配置', en: 'Built-in profile' },
+  packLandedAt: { 'zh-Hans': '配置保存位置', en: 'Where the profile is kept' },
   // ── Where the pack came from ✓ (the page says what happened ✓) ──
   // → Measured on 2026-12-05 ✓: for the board the application already knows
   //   the wizard made a second board ✗ — now it binds to the shipped pack ✓,
-  //   and the panel has to say so ✓ (the config-directory row alone cannot ✓).
+  //   and the panel has to say so ✓ (a bare directory line cannot ✓).
   packOriginMatched: {
     'zh-Hans': '应用已自带这块板的配置，直接使用，没有新建。',
     en: 'The application already carries the profile of this board — it is used as it is, nothing new was made.',
@@ -198,12 +220,15 @@ const strings = {
   copied: { 'zh-Hans': '已复制', en: 'Copied' },
   copyFailed: { 'zh-Hans': '复制失败', en: 'Copy failed' },
   noPackLocation: {
-    'zh-Hans': '安装目录不可用',
-    en: 'Install directory unavailable',
+    'zh-Hans': '没有找到保存位置',
+    en: 'The save location was not found',
   },
-  boardIdLabel: { 'zh-Hans': '开发板 ID ·', en: 'Board ID ·' },
   anotherBoard: { 'zh-Hans': '添加另一块开发板', en: 'Add another board' },
-  close: { 'zh-Hans': '完成', en: 'Done' },
+  // → **The moment of success** ✓ — the workbench has the default cards on
+  //   it by now ✓ → the primary button goes **there** ✓ (the walkthrough:
+  //   "added. where is it?" ✗).
+  seeReadings: { 'zh-Hans': '查看读数', en: 'See the readings' },
+  backToForm: { 'zh-Hans': '返回修改', en: 'Back to the parameters' },
 } satisfies Record<string, Localised>;
 
 const STAGES: readonly Localised[] = [
@@ -213,7 +238,7 @@ const STAGES: readonly Localised[] = [
 ];
 
 const WAIT_STEPS: readonly { index: number; label: Localised }[] = [
-  { index: 1, label: strings.stageFirstTruth },
+  { index: 1, label: strings.stageConnecting },
   { index: 2, label: strings.metaOpsTitle },
   { index: 3, label: strings.firstPackTitle },
 ];
@@ -222,51 +247,65 @@ const RESULT_TITLE: Record<WizardRunResult['kind'], Localised> = {
   ok: strings.resultOk,
   'port-unopenable': strings.resultPortUnopenable,
   'no-reply': strings.resultNoReply,
-  'connection-dead': strings.resultConnectionDead,
   'connection-failed': strings.resultConnectionFailed,
   // → **The write failed** ✓ — the board answered ✓ → its own title ✓.
   'disk-failed': strings.resultDiskFailed,
 };
 
-const FALLBACK_HINTS: Record<WizardRunResult['kind'], readonly Localised[]> = {
-  ok: [],
-  'port-unopenable': [
-    strings.hintPortExclusive,
-    strings.hintPortCloseIt,
-    strings.hintPortConfirmDebug,
-  ],
-  'no-reply': [
-    strings.hintBaudFirst,
-    strings.hintConfirmDebugPort,
-    strings.hintCloseAssistant,
-    strings.hintNeedsPower,
-  ],
-  'connection-dead': [
-    strings.hintCheckLink,
-    strings.hintNotMetaOps,
-    strings.hintChangeCable,
-  ],
-  // → **The ADB line** ✓ — there is no port here ✓ → the hints are about the
-  //   tool and the cable ✓ (not about a serial port ✗).
-  'connection-failed': [
-    strings.hintAdbInstalled,
-    strings.hintChangeCable,
-    strings.hintPortCloseIt,
-  ],
-  // → **The checks match the failure** ✓ — a serial-hint list is wrong for a
-  //   disk error ✓ (the board answered ✓).
-  'disk-failed': [
-    strings.hintDataDirWritable,
-    strings.hintDiskSpace,
-    strings.hintDiskRetry,
-  ],
-};
+/**
+ * The local hints of a failure — **they follow the transport** ✓.
+ *
+ * → An ADB line has no serial port ✓ → the baud-rate hint ✓ the
+ *   serial-assistant hint ✓ and every other sentence about a port is a
+ *   wrong fact there ✗ (`no-reply` is reachable over ADB — the wiring falls
+ *   through ✓).
+ * → The held state gets its own honest line ✓ — on a real board the port
+ *   the application itself was sampling was reported as silent ✗ (R15 ✓).
+ */
+function fallbackHints(kind: WizardRunResult['kind'], transport: Transport): readonly Localised[] {
+  const serial = transport === 'serial';
+  switch (kind) {
+    case 'ok':
+      return [];
+    case 'port-unopenable':
+      return serial
+        ? [
+            strings.hintPortExclusive,
+            strings.hintSelfOccupied,
+            strings.hintPortCloseIt,
+            strings.hintConfirmDebugPort,
+          ]
+        : [strings.hintAdbInstalled, strings.hintCheckLink];
+    case 'no-reply':
+      return serial
+        ? [
+            strings.hintBaudFirst,
+            strings.hintConfirmDebugPort,
+            strings.hintCloseAssistant,
+            strings.hintNeedsPower,
+          ]
+        : [strings.hintNeedsPower, strings.hintCheckLink, strings.hintAdbInstalled];
+    case 'connection-failed':
+      return serial
+        ? [
+            strings.hintCheckLink,
+            strings.hintNotMetaOps,
+            strings.hintChangeCable,
+            strings.hintPortCloseIt,
+          ]
+        : [strings.hintAdbInstalled, strings.hintCheckLink, strings.hintChangeCable];
+    case 'disk-failed':
+      // → **The checks match the failure** ✓ — a serial-hint list is wrong for a
+      //   disk error ✓ (the board answered ✓).
+      return [strings.hintDataDirWritable, strings.hintDiskSpace, strings.hintDiskRetry];
+  }
+}
 
 /** Strip the host's markdown-ish emphasis so the UI only shows plain text. */
 function plain(text: string): string {
   return text
     .replace(/\*\*/g, '')
-    .replace(/\s*✓\s*/g, ' ')
+    .replace(/\s*[✓✗]\s*/g, ' ')
     .replace(/\s*⚠️?\s*/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -280,19 +319,35 @@ function detailOf(message: string): string {
 }
 
 /**
- * The hints of a failure.
+ * The hints of a failure — **the host's own hints come first** ✓.
  *
- * The host's own hints come as plain text, so they are carried in both
- * branches unchanged; the fallback hints below are localised.
+ * → `result.hints` is the most situation-specific text the host has ✓ →
+ *   it leads the list ✓ (the maintainer marks are stripped ✓) → the local
+ *   table of the transport follows ✓ → and a sentence that appears in both
+ *   is shown once ✓.
  */
-function hintsFor(kind: WizardRunResult['kind']): Localised[] {
+function hintsFor(
+  kind: WizardRunResult['kind'],
+  hostHints: readonly string[],
+  transport: Transport,
+  t: (text: Localised) => string,
+): { key: string; text: string }[] {
   const seen = new Set<string>();
-  return FALLBACK_HINTS[kind].filter((hint) => {
-    const text = hint['zh-Hans'];
-    if (text.length === 0 || seen.has(text)) return false;
+  const list: { key: string; text: string }[] = [];
+  const add = (key: string, raw: string): void => {
+    // The `——` the host uses to separate title from detail is a maintainer
+    // mark in a hint — `detailOf` needs it, a hint does not.
+    const text = raw
+      .replace(/\s*——\s*/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (text.length === 0 || seen.has(text)) return;
     seen.add(text);
-    return true;
-  });
+    list.push({ key, text });
+  };
+  hostHints.forEach((hint, index) => add(`host-${index}`, plain(hint)));
+  fallbackHints(kind, transport).forEach((hint) => add(`local-${hint['zh-Hans']}`, t(hint)));
+  return list;
 }
 
 function waitDetail(
@@ -308,7 +363,7 @@ function waitDetail(
   if (elapsedMs < 6_000) {
     return {
       index: 1,
-      title: t(strings.stageFirstTruth),
+      title: t(strings.stageConnecting),
       detail: t(strings.firstTruthDetail),
     };
   }
@@ -347,6 +402,14 @@ export function WizardPage({
   const [runError, setRunError] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now());
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  /**
+   * The ability line (what the counts are) belongs to the **first success**
+   * of the session — decided the moment the result lands (deciding it at
+   * render time would flip the flag before the panel is drawn and the line
+   * would never appear).
+   */
+  const [showCapabilityNote, setShowCapabilityNote] = useState(false);
+  const explained = useRef(false);
   const startedAt = useRef(Date.now());
   const sequence = useRef(0);
 
@@ -366,7 +429,12 @@ export function WizardPage({
         setDetectedModel(found.model);
         setPort((current) => {
           if (found.ports.some((candidate) => candidate.path === current)) return current;
-          return found.ports.find((candidate) => candidate.answered)?.path ?? found.ports[0]?.path ?? '';
+          // → **The port that answers leads** ✓ — then any port that can be
+          //   opened at all ✓; a held port is picked only when nothing is free ✓.
+          const answered = found.ports.find((candidate) => candidate.state === 'answered');
+          if (answered !== undefined) return answered.path;
+          const openable = found.ports.find((candidate) => candidate.state !== 'busy');
+          return openable?.path ?? found.ports[0]?.path ?? '';
         });
       })
       .catch((cause: unknown) => {
@@ -399,14 +467,14 @@ export function WizardPage({
       ? 0
       : phase === 'running'
         ? 1
-        : result !== null && !result.ok
+        : result !== null && result.kind !== 'ok'
           ? 1
           : 2;
 
   const railState = (index: number): 'done' | 'current' | 'failed' | 'pending' => {
     if (phase === 'form') return index === 0 ? 'current' : 'pending';
     if (phase === 'running') return index < 1 ? 'done' : index === 1 ? 'current' : 'pending';
-    if (result?.ok) return 'done';
+    if (result?.kind === 'ok') return 'done';
     if (index < stageIndex) return 'done';
     if (index === stageIndex) return 'failed';
     return 'pending';
@@ -434,7 +502,14 @@ export function WizardPage({
         if (sequence.current !== seq) return;
         setResult(outcome);
         setPhase('done');
-        if (outcome.ok) onInstalled?.();
+        // → **The result is handed over** ✓ — the shell needs it to refresh
+        //   the connections ✓ and to lay the default cards out ✓ **before**
+        //   the primary button is clicked ✓.
+        if (outcome.kind === 'ok') {
+          setShowCapabilityNote(!explained.current);
+          explained.current = true;
+          onInstalled?.(outcome);
+        }
       })
       .catch((cause: unknown) => {
         if (sequence.current !== seq) return;
@@ -476,7 +551,7 @@ export function WizardPage({
 
   const stageText = t(STAGES[stageIndex]);
   const stageLabel =
-    phase === 'done' && result !== null && !result.ok
+    phase === 'done' && result !== null && result.kind !== 'ok'
       ? `${t(strings.stageStopped)} ${stageIndex + 1}/${STAGES.length}${t(strings.stageFailedTail)}${stageText}`
       : `${stageIndex + 1} / ${STAGES.length} · ${stageText}`;
 
@@ -492,7 +567,7 @@ export function WizardPage({
             />
           ))}
         </div>
-        <p className={`wizard-stage${result !== null && !result.ok ? ' is-failed' : ''}`}>
+        <p className={`wizard-stage${result !== null && result.kind !== 'ok' ? ' is-failed' : ''}`}>
           {stageLabel}
         </p>
       </div>
@@ -500,6 +575,8 @@ export function WizardPage({
       {phase === 'done' && result !== null ? (
         <WizardOutcome
           result={result}
+          transport={transport}
+          showCapabilityNote={showCapabilityNote}
           copyState={copyState}
           onCopy={copyPath}
           onRetry={startRun}
@@ -542,7 +619,12 @@ export function WizardPage({
               </header>
               <div className="wizard-detected">
                 <span className="wizard-label">{t(strings.detectedBoard)}</span>
-                <strong>{detectedModel ?? '—'}</strong>
+                {/* → **A result that is not one yet** ✗ — until the detection
+                      came back the page says so ✓, and "not found" is the
+                      honest dash ✓ (the board may simply not be on ✓). */}
+                <strong>
+                  {detectedModel ?? (detectBusy ? t(strings.detectingModel) : '—')}
+                </strong>
               </div>
             </section>
 
@@ -599,9 +681,19 @@ export function WizardPage({
                           : '—'}
                     </option>
                     {ports.map((candidate) => (
-                      <option key={candidate.path} value={candidate.path}>
+                      <option
+                        key={candidate.path}
+                        value={candidate.path}
+                        title={
+                          candidate.state === 'busy' ? t(strings.busyPortTitle) : undefined
+                        }
+                      >
                         {candidate.path}
-                        {candidate.answered ? ` · ${t(strings.serialAnswers)}` : ''}
+                        {candidate.state === 'answered'
+                          ? ` · ${t(strings.serialAnswers)}`
+                          : candidate.state === 'busy'
+                            ? ` · ${t(strings.serialBusy)}`
+                            : ` · ${t(strings.serialSilent)}`}
                       </option>
                     ))}
                   </select>
@@ -688,6 +780,8 @@ export function WizardPage({
 
 function WizardOutcome({
   result,
+  transport,
+  showCapabilityNote,
   copyState,
   onCopy,
   onRetry,
@@ -696,6 +790,10 @@ function WizardOutcome({
   onClose,
 }: {
   result: WizardRunResult;
+  /** The local hints follow the transport ✓ (a serial sentence is wrong for ADB ✗). */
+  transport: Transport;
+  /** The ability line explains itself once — the first success only. */
+  showCapabilityNote: boolean;
   copyState: 'idle' | 'copied' | 'failed';
   onCopy: (path: string) => void;
   onRetry: () => void;
@@ -704,8 +802,8 @@ function WizardOutcome({
   onClose?: () => void;
 }): JSX.Element {
   const t = useT();
-  if (!result.ok) {
-    const hints = hintsFor(result.kind);
+  if (result.kind !== 'ok') {
+    const hints = hintsFor(result.kind, result.hints, transport, t);
     const detail = detailOf(result.message);
     return (
       <div className="wizard-result wizard-result--failed" role="status">
@@ -716,7 +814,7 @@ function WizardOutcome({
             <h3>{t(strings.whatToCheck)}</h3>
             <ol>
               {hints.map((hint) => (
-                <li key={hint['zh-Hans']}>{t(hint)}</li>
+                <li key={hint.key}>{hint.text}</li>
               ))}
             </ol>
           </div>
@@ -732,6 +830,12 @@ function WizardOutcome({
       </div>
     );
   }
+
+  // → **The directory row is a fact about what landed** ✓ — for a board the
+  //   application already carries (the built-in profile ✓) nothing was
+  //   written ✓ → a path there would point at a place where nothing new
+  //   is ✗.
+  const wroteSomething = result.packOrigin === 'reused' || result.packOrigin === 'new';
 
   return (
     <div className="wizard-result wizard-result--ok" role="status">
@@ -750,6 +854,15 @@ function WizardOutcome({
         {t(strings.countUnavailable)}
       </p>
 
+      {/* → **A count of what** ✓ — said once, the first time the person sees it ✓ */}
+      {showCapabilityNote ? <p className="wizard-hint">{t(strings.capabilitiesNote)}</p> : null}
+
+      <p className="wizard-result__id">
+        <span className="state-chip state-chip--muted">
+          {result.packOrigin === 'matched' ? t(strings.packChipMatched) : t(strings.packChip)}
+        </span>
+      </p>
+
       {/* What happened to the pack ✓ — a draft made just now needs no line ✓ */}
       {result.packOrigin === 'matched' ? (
         <p className="wizard-hint">{t(strings.packOriginMatched)}</p>
@@ -757,7 +870,7 @@ function WizardOutcome({
         <p className="wizard-hint">{t(strings.packOriginReused)}</p>
       ) : null}
 
-      {result.installedDir !== undefined ? (
+      {wroteSomething && result.installedDir !== undefined ? (
         <div className="wizard-installed">
           <span className="wizard-installed__label">{t(strings.packLandedAt)}</span>
           <code>{result.installedDir}</code>
@@ -776,21 +889,17 @@ function WizardOutcome({
                 : t(strings.copy)}
           </button>
         </div>
-      ) : (
+      ) : wroteSomething ? (
         <p className="wizard-hint">{t(strings.noPackLocation)}</p>
-      )}
-
-      {result.boardId !== undefined ? (
-        <p className="wizard-result__id">
-          <span className="state-chip state-chip--muted">{t(strings.initialPack)}</span>
-          {t(strings.boardIdLabel)} {result.boardId}
-        </p>
       ) : null}
 
       <div className="wizard-result__actions">
+        {/* → **The moment of success** ✓ — the workbench has the default cards
+              on it by now ✓ → the primary button goes **there** ✓, exactly
+              where the old Done button closed to ✓. */}
         {onClose ? (
           <button type="button" className="btn btn--primary" onClick={onClose}>
-            {t(strings.close)}
+            {t(strings.seeReadings)}
           </button>
         ) : null}
         <button
@@ -801,7 +910,7 @@ function WizardOutcome({
           {t(strings.anotherBoard)}
         </button>
         <button type="button" className="btn btn--ghost" onClick={onAdjust}>
-          {t(strings.adjust)}
+          {t(strings.backToForm)}
         </button>
       </div>
     </div>

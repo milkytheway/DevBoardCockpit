@@ -96,6 +96,8 @@ export function FilesPage({
           <FileBrowser
             connectionId={endpoint.id}
             capabilities={endpoint.capabilities}
+            // → The reason of the no-file-transfer line follows the transport ✓.
+            transport={endpoint.transport}
             listRemote={(connectionId, remotePath) =>
               window.cockpit.filesList(connectionId, remotePath)
             }

@@ -1,4 +1,3 @@
-// The judgments pin the 'zh-Hans' locale: the Chinese sentences below are asserted on purpose.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -21,6 +20,10 @@ import { join, resolve } from 'node:path';
  * | 1 | Before the first reading no bar exists | eight invented bars are a lie about a board nobody has measured yet |
  * | 2 | The bars follow the cores the readings carry (4 and 10) | one bar per core, captioned by index, however many the board has |
  * | 3 | The peak is taken over the cores the board really has | a peak over invented cores is a number nobody measured |
+ *
+ * The language of these assertions: the card protocol carries no locale, a
+ * card is one document in one language ('zh-Hans'), so the Chinese interface
+ * strings are quoted on purpose.
  */
 const REPO_ROOT = resolve(__dirname, '../..');
 const CARD_DIR = join(REPO_ROOT, 'cards', 'core-load');

@@ -11,10 +11,12 @@ import type { RuntimeStatus } from '../../shared/runtime-status';
 import type { TagReading } from '../../shared/tag-reading';
 import type { AppErrorPayload, ErrorCode } from '../../shared/errors';
 import { CardBroker } from '../cards/broker';
+import { errorText } from './error-text';
 import { envelopeOf } from './error-envelope';
 import { ErrorDedup } from './error-dedup';
 import { isSuppressed, suppressCode } from './error-suppression';
-import type { ActivityEntry, ActivityLevel } from './types';
+import { pick, type Locale } from './i18n';
+import type { ActivityEntry, ActivityLevel, TerminalTab } from './types';
 
 /**
  * The shell's data layer.
@@ -62,7 +64,8 @@ function useLatest<T>(value: T): { current: T } {
  *   deletion ✓) and **which one is current** changes when the runtime starts
  *   or switches ✓ → the host **pushes** `connections:changed` ✓ and the list
  *   is fetched again ✓ — no polling ✓ (finding N1 ✓: the boot-time fetch
- *   alone left the board picker on "not connected" for 87 s while the board was
+ *   alone left the board picker on its not-connected sentence for 87 s
+ *   while the board was
  *   already sampling ✗ — measured on the real board, 2026-12-05 ✓).
  */
 export function useConnections(reportError: ReportError): {
@@ -270,6 +273,12 @@ export function useLayout(reportError: ReportError): {
   setDensity: (density: ViewDensity) => void;
   /** Reads the layout again ✓ (the board changed ✓ → the cells were re-bound ✓) */
   refresh: () => void;
+  /**
+   * **The host puts the default cards back** ✓ (`layoutResetDefault` ✓) and
+   * the returned state becomes the layout ✓. Resolves `null` when the host
+   * refused — the failure went to the one exit ✓.
+   */
+  resetToDefault: () => Promise<LayoutState | null>;
 } {
   const [layout, setLayout] = useState<LayoutState | null>(null);
   const layoutRef = useRef<LayoutState | null>(null);
@@ -371,6 +380,24 @@ export function useLayout(reportError: ReportError): {
     [persist],
   );
 
+  const resetToDefault = useCallback((): Promise<LayoutState | null> => {
+    const api = window.cockpit;
+    if (!api) return Promise.resolve(null);
+    return api
+      .layoutResetDefault()
+      .then((loaded) => {
+        // **The host's answer is the layout now** ✓ (the same write path as
+        // a drag ✓ — one owner, no second copy ✓).
+        layoutRef.current = loaded;
+        setLayout(loaded);
+        return loaded;
+      })
+      .catch((cause: unknown) => {
+        report.current(envelopeOf(cause));
+        return null;
+      });
+  }, [report]);
+
   return {
     layout,
     units: layout?.units ?? [],
@@ -380,6 +407,7 @@ export function useLayout(reportError: ReportError): {
     setUnits,
     setDensity,
     refresh,
+    resetToDefault,
   };
 }
 
@@ -400,6 +428,31 @@ export function useActivity(limit = 200): {
   );
 
   return { activity, log };
+}
+
+/**
+ * The moment each terminal session was first seen ✓.
+ *
+ * → The session rows of the sidebar name the **opening time** (`HH:MM` ✓)
+ *   instead of a hex id ✓ → but the session objects carry no time and the
+ *   opening happens inside the terminal hook ✓ → so the shell records the
+ *   moment a session id first shows up ✓ — the render that notices the
+ *   session is the moment it opened ✓ (`HH:MM` precision ✓).
+ * → A session that was closed and re-opened gets a **new** id ✓ → the map
+ *   never lies about an old session ✓.
+ */
+export function useSessionOpenedAt(sessions: readonly TerminalTab[]): Record<string, number> {
+  const openedAtRef = useRef(new Map<string, number>());
+  for (const session of sessions) {
+    if (!openedAtRef.current.has(session.sessionId)) {
+      openedAtRef.current.set(session.sessionId, Date.now());
+    }
+  }
+  // A plain object read: the map is a ref, the render that saw the session
+  // is the one that shows its time.
+  const result: Record<string, number> = {};
+  for (const [id, at] of openedAtRef.current) result[id] = at;
+  return result;
 }
 
 /* ══════════════════════════════════════════════════════════════════
@@ -504,13 +557,16 @@ export function admitError(
 /**
  * The line the activity log gets ✓.
  *
- * → It carries the **code** ✓ and the message ✓ — the code is what a person
- *   or an agent looks for ✓ and the message says what happened ✓.
+ * → It carries the **code** ✓ · **the localised sentence** ✓ (`errorText`
+ *   ✓ — the wording the pop-up shows too ✓) · **the raw message** ✓ — the
+ *   code is what a person or an agent looks for ✓, the sentence is what the
+ *   person can read ✓, and the raw message carries the parameters (the
+ *   port, the host) ✓ that the sentence deliberately leaves out ✓.
  * → The log is written **whatever the pop-up does** ✓ (§7.3 ✓: the mute
  *   hides the pop-up ✓ · never the fact ✓).
  */
-export function errorLogLine(envelope: AppErrorPayload): string {
-  return `${envelope.code} · ${envelope.message}`;
+export function errorLogLine(envelope: AppErrorPayload, locale: Locale = 'zh-Hans'): string {
+  return `${envelope.code} · ${pick(errorText(envelope.code), locale)} · ${envelope.message}`;
 }
 
 /** The exit the shell draws ✓. */
@@ -542,6 +598,7 @@ export interface ErrorExit {
  */
 export function useErrorExit(
   log: (level: ActivityLevel, message: string) => void,
+  locale: Locale = 'zh-Hans',
 ): ErrorExit {
   /**
    * The failures that are waiting to be shown ✓ (**a queue** ✓).
@@ -564,12 +621,12 @@ export function useErrorExit(
     (failure: AppErrorPayload) => {
       // → **The log first** ✓ — the fact is recorded even when the pop-up
       //   stays shut ✓ (§7.3 ✓).
-      log('error', errorLogLine(failure));
+      log('error', errorLogLine(failure, locale));
       if (admitError(failure, dedup, isSuppressed) !== 'shown') return;
       // → **It waits its turn** ✓ (the pop-up shows one at a time ✓).
       setQueue((waiting) => [...waiting, failure]);
     },
-    [dedup, log],
+    [dedup, log, locale],
   );
 
   // → The failures the host pushes ✓ → the same door ✓.

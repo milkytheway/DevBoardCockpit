@@ -4,7 +4,7 @@
   "id": "thermal",
   "name": "温度",
   "version": "3.0.0",
-  "description": "SoC 温度为主读数，GPU/NPU 温度为辅助；读 temp.soc / temp.gpu / temp.npu",
+  "description": "SoC、GPU 和 NPU 的温度",
   "entry": "index.html",
   "requires": {
     "tags": ["temp.soc"]

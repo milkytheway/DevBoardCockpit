@@ -119,7 +119,7 @@ const ITEMS = [
     cmd: 'cat /sys/class/thermal/thermal_zone0/temp',
     ref: '§2.16',
     live: 'temp.soc',
-    unit: '°C',
+    unit: ' °C',
   },
   {
     name: 'CPU 频率',
@@ -188,18 +188,86 @@ const ITEMS = [
 /** 实时读数（**只给有读数的那两项** ✓） */
 const readings = new Map();
 
-/** 一个读数 → 人话（**五态要分清** ✓ —— 「读不到」与「没变化」不是一回事 ✓） */
-function liveText(reading, unit) {
-  if (reading === undefined) return '…';
-  const status = reading && typeof reading.status === 'string' ? reading.status : 'pending';
-  if (status === 'unavailable') return '读不到';
-  if (status === 'error') return '读取失败';
-  if (status === 'pending') return '…';
-  if (status === 'stale') {
-    return typeof reading.value === 'number' ? `${reading.value}${unit}（过时）` : '…';
+/* ── 五态词汇表（contract spec/01 §2；读数卡共用同一套话）────────────
+   还没采到（pending）  值「…」       注「等待第一次采样」
+   板型包不提供         值「不提供」   注「这块板不提供<读数名>」
+   读不到（资源不在）   值「不可用」   注「这块板上读不到<读数名>」
+   过时                值照旧        注「数据是 <n> 秒前的」
+   读取失败            值「读取失败」
+   正常                值照旧 */
+
+function matchesPattern(pattern, tag) {
+  const ps = pattern.split('.');
+  const ns = tag.split('.');
+  return ps.length === ns.length && ps.every((p, i) => p === '*' || p === ns[i]);
+}
+
+/**
+ * 这块板的板型包不提供哪些读数（contract spec/03 §7.2）：卡片启动时问一次。
+ * 旧宿主没有这个方法（或它失败）就当没有缺失。
+ */
+const notProvided = new Set();
+
+function readDegradation(names, onMissing) {
+  if (typeof cockpit.degradation !== 'function') return;
+  Promise.resolve()
+    .then(() => cockpit.degradation())
+    .then((entries) => {
+      if (!Array.isArray(entries)) return;
+      for (const entry of entries) {
+        if (!entry || typeof entry.tag !== 'string') continue;
+        if (names.some((name) => name === entry.tag || matchesPattern(name, entry.tag))) {
+          notProvided.add(entry.tag);
+        }
+      }
+      if (notProvided.size > 0) onMissing();
+    })
+    .catch(() => undefined);
+}
+
+function isNotProvided(name) {
+  for (const pattern of notProvided) {
+    if (pattern === name || matchesPattern(pattern, name)) return true;
   }
-  if (typeof reading.value !== 'number') return '…';
-  return `${reading.value}${unit}`;
+  return false;
+}
+
+/** 「这块板不提供<读数名>」—— 拉丁字母开头的读数名前留一个空格（中英混排） */
+function notProvidedText(noun) {
+  return `这块板不提供${/^[A-Za-z0-9]/.test(noun) ? ' ' : ''}${noun}`;
+}
+
+/** 「这块板上读不到<读数名>」 */
+function cannotReadText(noun) {
+  return `这块板上读不到${/^[A-Za-z0-9]/.test(noun) ? ' ' : ''}${noun}`;
+}
+
+function staleText(at) {
+  const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
+  return seconds <= 0 ? '数据是 刚刚的' : `数据是 ${seconds} 秒前的`;
+}
+
+/** 那两项实时读数 → 人的说法（「不提供」这一句要指名道姓） */
+const LIVE_NOUN = { 'temp.soc': '主芯片温度', 'npu.usage': 'NPU 负载' };
+
+/**
+ * 一个读数 → 人话（**五态要分清** ✓ —— 「不可用」与「没变化」不是一回事 ✓，
+ * 「不提供」与「读不到」也不是一回事 ✓）。清单里的小值没有自己的注脚行，
+ * 那句放进修辞 title 里。
+ */
+function liveText(name, unit) {
+  const reading = readings.get(name);
+  const noun = LIVE_NOUN[name] ?? name;
+  if (reading === undefined && isNotProvided(name)) {
+    return { text: '不提供', title: notProvidedText(noun) };
+  }
+  const status = reading && typeof reading.status === 'string' ? reading.status : 'pending';
+  if (status === 'unavailable') return { text: '不可用', title: cannotReadText(noun) };
+  if (status === 'error') return { text: '读取失败', title: '' };
+  if (status === 'pending') return { text: '…', title: '等待第一次采样' };
+  if (typeof reading.value !== 'number') return { text: '…', title: '' };
+  if (status === 'stale') return { text: `${reading.value}${unit}`, title: staleText(reading.at) };
+  return { text: `${reading.value}${unit}`, title: '' };
 }
 
 /** 清单 */
@@ -237,7 +305,9 @@ function renderItems() {
       const value = document.createElement('span');
       value.className = 'hw__live';
       value.dataset.tag = item.live;
-      value.textContent = liveText(readings.get(item.live), item.unit ?? '');
+      const shown = liveText(item.live, item.unit ?? '');
+      value.textContent = shown.text;
+      value.title = shown.title;
       li.appendChild(value);
     }
 
@@ -251,13 +321,24 @@ function refreshLive() {
     const tag = el.dataset.tag;
     if (tag === undefined) continue;
     const item = ITEMS.find((i) => i.live === tag);
-    el.textContent = liveText(readings.get(tag), item?.unit ?? '');
+    const shown = liveText(tag, item?.unit ?? '');
+    el.textContent = shown.text;
+    el.title = shown.title;
   }
 }
 
 /** 这块板是不是手册那块 */
-function renderApplies(model) {
+function renderApplies(model, modelStatus) {
   if (!appliesEl) return;
+  // 读不到 / 不提供都明说（清单仍然来自手册，不装作适用于这块板）
+  if (modelStatus === 'unavailable') {
+    appliesEl.textContent = '这块板上读不到板型号 · 清单来自手册';
+    return;
+  }
+  if (modelStatus === 'missing') {
+    appliesEl.textContent = '这块板不提供板型号 · 清单来自手册';
+    return;
+  }
   if (model === undefined) {
     appliesEl.textContent = '板子还没接上 · 清单来自手册';
     return;
@@ -329,11 +410,21 @@ function subscribeWithRetry(name, cb) {
 
 renderItems();
 
+/** 板型包不提供 → 对应的位置明说（实时值 + 型号行） */
+function applyDegradation() {
+  if (!readings.has('board.model') && isNotProvided('board.model')) {
+    renderApplies(undefined, 'missing');
+  }
+  refreshLive();
+}
+
+readDegradation(['board.model', 'temp.soc', 'npu.usage'], applyDegradation);
+
 for (const name of ['board.model', 'temp.soc', 'npu.usage']) {
   subscribeWithRetry(name, (reading) => {
     readings.set(name, reading);
     if (name === 'board.model') {
-      renderApplies(typeof reading.value === 'string' ? reading.value : undefined);
+      renderApplies(typeof reading.value === 'string' ? reading.value : undefined, reading.status);
       return;
     }
     refreshLive();

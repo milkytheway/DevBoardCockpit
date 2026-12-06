@@ -38,6 +38,8 @@ function conn(
     boardPack: 'rk3588-atk',
     deviceKey,
     current: false,
+    synthetic: false,
+    target: '',
     capabilities: { exec: true, pty: false, files: true, exitCode: true },
     ...overrides,
   };
@@ -82,7 +84,7 @@ function PickerThroughShell(): JSX.Element {
 describe('the connection list follows the host event', () => {
   it('the picker names the board after the event, without any click', async () => {
     // Boot: the board is there but nothing is current yet (the repair has
-    // not run / the event has not been heard) — the measured "not connected" state.
+    // not run / the event has not been heard) — the measured not-connected state.
     const host = installHost([conn('board-adb', 'atk-01', 'Board · ADB')]);
     render(<PickerThroughShell />);
     const trigger = await screen.findByRole('button', { name: /Board/ });
@@ -96,10 +98,10 @@ describe('the connection list follows the host event', () => {
 
     // → The list is fetched again ✓ (the event, not a poll ✓) …
     await waitFor(() => expect(host.connectionsList).toHaveBeenCalledTimes(2));
-    // → … and the picker shows the board instead of "not connected" ✓.
+    // → … and the picker shows the board instead of its not-connected sentence.
     await waitFor(() => expect(trigger.textContent).toContain('atk-01'));
     // The open menu marks the board current (the walkthrough measured: no
-    // entry was marked as the current one at all).
+    // entry carried the current mark at all).
     fireEvent.click(trigger);
     expect(screen.getByRole('option', { name: /atk-01/ })).toHaveAttribute(
       'aria-selected',

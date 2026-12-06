@@ -1,5 +1,5 @@
 import type { Session } from './session';
-import type { TransportKind } from '../../shared/ipc-contract';
+import type { TerminalNotice, TransportKind } from '../../shared/ipc-contract';
 import type { ErrorScope } from '../../shared/errors';
 import type { ConnectionProfile } from '../profiles/schema';
 import { deviceKeyOf } from '../profiles/schema';
@@ -104,15 +104,18 @@ export interface Connection {
    */
   readonly lastError?: Error;
   /**
-   * The lines the host wants to show in the terminal ✓ (optional ✓).
+   * What the host has to say about the terminal ✓ (optional ✓).
    *
    * → **They are not from the board** ✓ — they are what the host has to
    *   say about the link ✓ ("the port opened but the board said nothing" ✓).
    * → They are **queued** ✓ and drained after the terminal has subscribed ✓
    *   (a line that is written before the subscription is lost ✓ — the same
    *   trap as the first output of a session ✓).
+   * → **By code, never as a sentence** ✓ — the host speaks English technical
+   *   sentences (the log), the interface writes its own sentence (the wording
+   *   of the interface lives in one place, the renderer ✓).
    */
-  drainNotices?(): string[];
+  drainNotices?(): TerminalNotice[];
   exec(command: string, opts?: ExecOptions): Promise<ExecResult>;
   /**
    * File transfer.

@@ -4,7 +4,7 @@
   "id": "board-hardware",
   "name": "板卡硬件",
   "version": "1.0.0",
-  "description": "按《ATK-DLRK3588 Buildroot 快速体验手册 V1.1》整理的硬件清单与自检命令；实时读数取自板型包",
+  "description": "这块板的硬件清单和每一项的自检命令，按《ATK-DLRK3588 Buildroot 快速体验手册 V1.1》整理；主芯片温度与 NPU 负载是实时读数",
   "entry": "index.html",
   "requires": {
     "tags": ["board.model"]

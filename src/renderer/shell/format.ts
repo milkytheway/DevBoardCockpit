@@ -30,6 +30,7 @@ const strings = {
   local: { 'zh-Hans': '本机', en: 'Local' },
   unbound: { 'zh-Hans': '未绑定连接', en: 'No connection bound' },
   sampling: { 'zh-Hans': '采样中', en: 'Sampling' },
+  paused: { 'zh-Hans': '采样已暂停', en: 'Sampling paused' },
   noPack: { 'zh-Hans': '未识别板型', en: 'Board pack not recognised' },
   failed: { 'zh-Hans': '连接失败', en: 'Connection failed' },
   idle: { 'zh-Hans': '空闲', en: 'Idle' },
@@ -44,6 +45,12 @@ function both(text: string): Localised {
 
 export function shortId(id: string): string {
   return id.length <= 8 ? id : id.slice(0, 8);
+}
+
+/** The wall-clock time of a moment, as `HH:MM` (the opening time of a terminal). */
+export function clockTime(at: number): string {
+  const date = new Date(at);
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
 export function transportLabel(transport: ConnectionInfo['transport']): Localised {
@@ -78,6 +85,11 @@ export function runtimeText(status: RuntimeStatus, connections: ConnectionInfo[]
   switch (status.state) {
     case 'running':
       return { tone: 'ok', label: strings.sampling, detail: target };
+    case 'paused':
+      // **The person paused the sampling** — its own state, never the idle
+      // sentence (nothing is idle; the board is there and the sampling is
+      // waiting to resume).
+      return { tone: 'warn', label: strings.paused, detail: target };
     case 'no-pack':
       return { tone: 'warn', label: strings.noPack, detail };
     case 'error':

@@ -63,7 +63,7 @@ const strings = {
   installed: { 'zh-Hans': '已安装', en: 'installed' },
   rescan: { 'zh-Hans': '重新扫描', en: 'Rescan' },
   rescanCards: { 'zh-Hans': '重新扫描卡片目录', en: 'Rescan the card directory' },
-  boardValues: { 'zh-Hans': '本机连接值', en: 'Connection values' },
+  boardValues: { 'zh-Hans': '这台电脑上的连接', en: 'The connections on this computer' },
   permissionHeading: { 'zh-Hans': '操作授权', en: 'Action access' },
   noPermissions: { 'zh-Hans': '没有可配置的权限', en: 'Nothing to configure' },
   groupActions: { 'zh-Hans': '设备操作', en: 'Device actions' },

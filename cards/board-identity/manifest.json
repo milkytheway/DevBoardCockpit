@@ -4,7 +4,7 @@
   "id": "board-identity",
   "name": "板卡身份",
   "version": "3.0.0",
-  "description": "板型号、调频策略与 GPU 频率；背光等控制项归控制面（M6）",
+  "description": "显示这块板的型号、当前的调频策略和 GPU 频率",
   "entry": "index.html",
   "requires": {
     "tags": ["board.model"]

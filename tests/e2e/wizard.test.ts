@@ -37,21 +37,26 @@ import { launchApp } from './harness';
  */
 
 /** The outcomes that the wizard over ADB can really produce ✓ */
-const HONEST_OUTCOMES = ['开发板已添加', '连接失败', '开发板无响应', '连接未建立'];
+const HONEST_OUTCOMES = ['开发板已添加', '连接失败', '开发板无响应', '写入失败'];
 
 test('The wizard page · it runs in a real Electron', async () => {
   const { window, close } = await launchApp();
   try {
     // ── ① the board dialog opens from the board selector ──
-    await window.getByRole('button', { name: /板子/ }).click();
+    // → The selector is found by the first word of its label (the board word
+    //   of the locale — the label was renamed on 2026-12-06) → the "add"
+    //   entry of the same menu starts with another word → no collision.
+    await window.getByRole('button', { name: /^(开发板|Board)/ }).click();
     await window.getByRole('button', { name: '添加开发板' }).click();
     await window.waitForTimeout(400);
     await window.getByRole('dialog', { name: '添加开发板' }).waitFor();
     expect(await window.locator('.wizard-form').count()).toBeGreaterThan(0);
 
     // ── ② the chain runs over ADB ──
-    await window.getByRole('button', { name: 'ADB' }).click();
-    await window.getByRole('button', { name: '建立连接' }).click();
+    // → `exact`: the board selector shows the transport of the board in use
+    //   ("… · ADB · …") and is a button too — a substring match found two.
+    await window.getByRole('button', { name: 'ADB', exact: true }).click();
+    await window.getByRole('button', { name: '开始添加' }).click();
 
     // One call into the host runs the whole chain → **wait for the result**
     // (not for a fixed number of seconds)
@@ -64,9 +69,12 @@ test('The wizard page · it runs in a real Electron', async () => {
     ).toContain(title);
 
     if (title === '开发板已添加') {
-      // → **This machine has a board over ADB** ✓ → the initial configuration
-      //   is shown ✓
-      expect(await window.locator('.wizard-result').textContent()).toContain('初始配置');
+      // → **This machine has a board over ADB** ✓ → where the profile of the
+      //   board comes from is said ✓ (the one the application carries, or the
+      //   one this run made).
+      expect(await window.locator('.wizard-result').textContent()).toMatch(
+        /板子配置|应用自带的配置/,
+      );
     }
   } finally {
     await close();

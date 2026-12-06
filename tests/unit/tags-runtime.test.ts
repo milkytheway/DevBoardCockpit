@@ -646,3 +646,134 @@ describe('TagRuntime · stop() waits for the close (N25)', () => {
     expect(events).toEqual(['close', 'closed']);
   });
 });
+
+/**
+ * **`pause()` — the sampling lets the port go, the board stays** ✓
+ * (a serial line carries one thing at a time ✓ — AGENTS.md §6 ✓).
+ *
+ * → The person who wants to open a terminal on the port the runtime samples
+ *   gets a dead terminal today ✗ → the pause is the way out ✓.
+ * → **Like `stop()`** (scheduler stopped ✓ · store cleared ✓ · subscription
+ *   cancelled ✓ · the close awaited and shared ✓) **but it keeps the board** ✓
+ *   (`profileId` ✓ · `deviceKey` ✓ · `pack` ✓) and says `paused` ✓ —
+ *   the resume picks the connections of the **same board** again ✓.
+ */
+describe('TagRuntime · pause() keeps the board and releases the connection', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = makePacksDir();
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('**the state is paused, the board is kept, the port is closed** ✓', async () => {
+    const events: string[] = [];
+    const runtime = new TagRuntime({
+      packsDir: dir,
+      createConnection: () =>
+        ({
+          open: async () => {
+            events.push('open');
+          },
+          close: async () => {
+            events.push('close');
+          },
+          ...fakeConnection(),
+        }) as never,
+      createLog: () => ({ write: () => {}, close: () => {}, filePath: 'x' }) as never,
+    });
+
+    await runtime.start({ ...profile('tiny'), device_key: 'atk-01' });
+    // → The sampler has written something ✓ (so "the readings are cleared"
+    //   is observable ✓)
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(runtime.readings().length).toBeGreaterThan(0);
+
+    await runtime.pause();
+
+    // → **The paused state** ✓ (not `idle` ✓ — `profileId` still names the
+    //   board ✓)
+    expect(runtime.status.state).toBe('paused');
+    expect(runtime.status.profileId).toBe('p');
+    expect(runtime.currentDeviceKey).toBe('atk-01');
+    // → **The connection is closed** ✓ (the port is free for the terminal ✓)
+    expect(events).toEqual(['open', 'close']);
+    // → **The readings of the old board do not stay** ✓ (the same rule as
+    //   `stop()` ✓ — the interface must not show numbers nobody samples ✓)
+    for (const reading of runtime.readings()) {
+      expect(reading.status).toBe('unavailable');
+      expect(reading.value).toBeNull();
+    }
+  });
+
+  it('**a start() after the pause restarts normally** ✓ (the paused state is simply overwritten ✓)', async () => {
+    const runtime = new TagRuntime({
+      packsDir: dir,
+      createConnection: () =>
+        ({ open: async () => undefined, close: async () => undefined, ...fakeConnection() }) as never,
+      createLog: () => ({ write: () => {}, close: () => {}, filePath: 'x' }) as never,
+    });
+
+    await runtime.start({ ...profile('tiny'), device_key: 'atk-01' });
+    await runtime.pause();
+    expect(runtime.status.state).toBe('paused');
+
+    const status = await runtime.start({ ...profile('tiny'), device_key: 'atk-01' });
+    expect(status.state).toBe('running');
+    expect(runtime.status.profileId).toBe('p');
+    runtime.stop();
+  });
+
+  it('**stop() after the pause clears the identity** ✓ (the pause is not a way to keep claiming a board ✓)', async () => {
+    const runtime = new TagRuntime({
+      packsDir: dir,
+      createConnection: () =>
+        ({ open: async () => undefined, close: async () => undefined, ...fakeConnection() }) as never,
+      createLog: () => ({ write: () => {}, close: () => {}, filePath: 'x' }) as never,
+    });
+
+    await runtime.start({ ...profile('tiny'), device_key: 'atk-01' });
+    await runtime.pause();
+    await runtime.stop();
+    expect(runtime.status.state).toBe('idle');
+    expect(runtime.status.profileId).toBeUndefined();
+    expect(runtime.currentDeviceKey).toBeUndefined();
+  });
+});
+
+/**
+ * **The start-up order: a connection with an open terminal is tried last** ✓
+ *
+ * → A serial port carries one thing at a time ✓ → a candidate whose port is
+ *   already carrying a terminal **cannot be opened** by the runtime ✓ →
+ *   trying it first burns the first rounds on a candidate that cannot work ✗
+ *   → the others (that may work ✓) come first ✓.
+ * → It is an **order**, not an exclusion ✓ — the terminal connection is still
+ *   tried ✓ (when the terminal closes ✓ the runtime can take the port ✓).
+ */
+describe('pickCandidates · a connection with an open terminal is tried last', () => {
+  const p = (id: string): ConnectionProfile => ({
+    id,
+    label: id,
+    transport: 'adb',
+    board_pack: 'rk3588-atk',
+    options: {},
+  });
+
+  it('**the profile ids in `last` move to the end, the rest keep their order** ✓', () => {
+    const candidates = pickCandidates([p('a'), p('b'), p('c')], { last: ['a'] });
+    expect(candidates.map((c) => c.profileId)).toEqual(['b', 'c', 'a']);
+  });
+
+  it('**without `last` the order is untouched** ✓ (the declaration order ✓)', () => {
+    const candidates = pickCandidates([p('a'), p('b'), p('c')], {});
+    expect(candidates.map((c) => c.profileId)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('**a profile without a board pack is still dropped first** ✓ (the exclusion decides before the order ✓)', () => {
+    const noPack: ConnectionProfile = { id: 'local', label: 'local', transport: 'local', options: {} };
+    const candidates = pickCandidates([noPack, p('a')], { last: ['a'] });
+    expect(candidates.map((c) => c.profileId)).toEqual(['a']);
+  });
+});

@@ -4,7 +4,7 @@
   "id": "boot-log",
   "name": "启动日志",
   "version": "1.0.0",
-  "description": "通过串口只读获取启动日志，在主机侧保存并显示",
+  "description": "从串口读取一次完整的启动日志，保存下来供查看、搜索和复制",
   "entry": "index.html",
   "requires": {
     "workflows": ["boot-log.capture"]

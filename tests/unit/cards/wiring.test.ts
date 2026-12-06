@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCardWiring } from '../../../src/main/cards/wiring';
 import type { CardPermissions } from '../../../src/main/cards/permissions';
 import type { AppErrorPayload } from '../../../src/shared/errors';
+import type { PackView } from '../../../src/main/tags/pack-view';
+import type { LayoutUnit } from '../../../src/shared/layout';
 
 /**
  * The **wiring** of the card host.
@@ -64,6 +66,7 @@ describe('rule 5 · "not verified" may not stay forever', () => {
         permsFor: () => ({ read: [], write: ['led.set'] }),
         // **The board pack is bound → a real table is given**
         availableActions: () => ['led.set'],
+        packView: () => null,
         // **The two things the wiring layer needs** (the storage directory, the layout
 // file — the same as in `wiringOf`)
         storageDir: fx.storageDir,
@@ -89,6 +92,7 @@ describe('rule 5 · "not verified" may not stay forever', () => {
         permsFor: () => ({ read: [], write: ['led.set'] }),
         // **Offline → null**
         availableActions: () => null,
+        packView: () => null,
         // **The two things the wiring layer needs** (the same as in `wiringOf`)
         storageDir: fx.storageDir,
         layoutFile: join(fx.base, 'layout.json'),
@@ -175,10 +179,304 @@ function wiringOf(fx: Fixture, opts: { connectionId?: () => string | null } = {}
     broadcast: () => undefined,
     currentConnectionId: opts.connectionId ?? (() => 'board-a'),
     permsFor: () => PERMS,
+    packView: () => null,
     storageDir: fx.storageDir,
     layoutFile: join(fx.base, 'layout.json'),
   });
 }
+
+/* ── The default workbench (decision D15: seed once) ────────────────────────
+   A new user used to get an empty grid ✗. The seed places the five shipped
+   cards once — and only when the layout **file is absent** (a user who
+   deliberately removed every card must not get them back).
+   ─────────────────────────────────────────────────────────────────────── */
+
+/** A thermal card (it reads `temp.soc` — the pack may or may not provide it) */
+function fixtureWithThermal(): Fixture {
+  const fx = fixture();
+  mkdirSync(join(fx.roots, 'thermal'), { recursive: true });
+  writeFileSync(
+    join(fx.roots, 'thermal', 'manifest.json'),
+    JSON.stringify({
+      apiVersion: 'devboard/v1',
+      kind: 'Card',
+      id: 'thermal',
+      name: 'Thermal',
+      version: '1.0.0',
+      entry: 'index.html',
+      requires: {},
+      layout: { w: 3, h: 3 },
+      permissions: { read: ['temp.soc'], write: [] },
+      actions: [],
+    }),
+    'utf8',
+  );
+  writeFileSync(join(fx.roots, 'thermal', 'index.html'), '<!doctype html><html></html>', 'utf8');
+  return fx;
+}
+
+/** A pack view: which tags the current board pack provides */
+function packOf(provides: string[]): PackView | null {
+  if (provides.length === 0) return null;
+  return {
+    id: 'rk3588-atk',
+    name: 'rk3588-atk',
+    version: '1.0.0',
+    poll_groups: [],
+    readers: provides.map((tag, i) => ({
+      id: `r${i}`,
+      kind: 'file_read',
+      args: {},
+      provides: [tag],
+      poll_group: null,
+      interval_ms: null,
+    })),
+    actions: [],
+  };
+}
+
+function wiringForSeed(
+  fx: Fixture,
+  opts: {
+    connectionId?: () => string | null;
+    pack?: () => PackView | null;
+  } = {},
+) {
+  return createCardWiring({
+    roots: [{ dir: fx.roots, kind: 'user' }],
+    runtime: { readings: () => [], subscribe: () => () => undefined },
+    broadcast: () => undefined,
+    currentConnectionId: opts.connectionId ?? (() => 'board-a'),
+    // → **The permissions are one per card** ✓ (the manifest decides ✓) — the
+    //   thermal card reads `temp.soc` ✓, the others `cpu.usage` ✓.
+    permsFor: (cardId) => (cardId === 'thermal' ? { read: ['temp.soc'], write: [] } : PERMS),
+    packView: opts.pack ?? (() => packOf(['cpu.usage', 'mem.usage', 'temp.soc', 'gpu.usage'])),
+    storageDir: fx.storageDir,
+    layoutFile: join(fx.base, 'layout.json'),
+  });
+}
+
+describe('the card wiring · the default workbench is seeded once', () => {
+  it('**no layout file → the seed is written and true comes back** (the first connect gives a laid-out workbench)', () => {
+    const fx = fixtureWithThermal();
+    try {
+      const wiring = wiringForSeed(fx);
+      wiring.refresh();
+      const file = join(fx.base, 'layout.json');
+      expect(existsSync(file)).toBe(false);
+      expect(wiring.layoutSeedIfAbsent()).toBe(true);
+      expect(existsSync(file)).toBe(true);
+      const units = wiring.layoutGet().units;
+      // cpu-usage and memory are candidates of the pack → seeded, bound to the connection
+      expect(units.some((u) => u.cardId === 'cpu-usage')).toBe(true);
+      expect(units.every((u) => u.connectionId === 'board-a')).toBe(true);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it('**seeding happens once** (the second call does not touch the file)', () => {
+    const fx = fixtureWithThermal();
+    try {
+      const wiring = wiringForSeed(fx);
+      wiring.refresh();
+      expect(wiring.layoutSeedIfAbsent()).toBe(true);
+      const before = readFileSync(join(fx.base, 'layout.json'), 'utf8');
+      expect(wiring.layoutSeedIfAbsent()).toBe(false);
+      expect(readFileSync(join(fx.base, 'layout.json'), 'utf8')).toBe(before);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it('**an existing file is never touched, even with zero units** (a user who removed every card keeps their empty workbench)', () => {
+    const fx = fixtureWithThermal();
+    try {
+      const file = join(fx.base, 'layout.json');
+      writeFileSync(
+        file,
+        JSON.stringify({ version: 3, units: [], density: 'comfortable', promoted: null, updatedAt: 1 }),
+        'utf8',
+      );
+      const wiring = wiringForSeed(fx);
+      wiring.refresh();
+      expect(wiring.layoutSeedIfAbsent()).toBe(false);
+      expect(wiring.layoutGet().units).toEqual([]);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it('**a card whose tags the pack does not provide is not seeded** (candidates are filtered by `missingTags`)', () => {
+    const fx = fixtureWithThermal();
+    try {
+      // The pack provides the cpu and mem tags only — the thermal card is unsupported
+      const wiring = wiringForSeed(fx, { pack: () => packOf(['cpu.usage', 'mem.usage']) });
+      wiring.refresh();
+      expect(wiring.layoutSeedIfAbsent()).toBe(true);
+      const units = wiring.layoutGet().units;
+      expect(units.some((u) => u.cardId === 'thermal')).toBe(false);
+      expect(units.some((u) => u.cardId === 'cpu-usage')).toBe(true);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it('**reset replaces only the cells of the current connection** (other connections and uninstalled cards keep theirs)', () => {
+    const fx = fixtureWithThermal();
+    try {
+      const wiring = wiringForSeed(fx);
+      wiring.refresh();
+      const cell = (over: Partial<LayoutUnit>): LayoutUnit => ({
+        cardId: 'cpu-usage',
+        connectionId: 'board-a',
+        x: 0,
+        y: 0,
+        w: 3,
+        h: 2,
+        ...over,
+      });
+      // → The cells are written **into the file directly** ✓ — the wiring's
+      //   own `layoutSet` re-binds the cells of installed cards onto the
+      //   current connection ✓ (the guard of 2026-12-06 ✓), so a board-b
+      //   cell of cpu-usage can only be arranged through the file ✓.
+      const file = join(fx.base, 'layout.json');
+      writeFileSync(
+        file,
+        JSON.stringify({
+          version: 3,
+          units: [
+            // the current connection: a hand-moved cell (reset must replace it)
+            cell({ x: 7, y: 5 }),
+            // another connection: untouched (parked far below so the fresh seed keeps its first free spot)
+            cell({ cardId: 'cpu-usage', connectionId: 'board-b', x: 0, y: 9 }),
+            // an uninstalled card: untouched
+            cell({ cardId: 'not-installed', connectionId: 'board-a', x: 6, y: 9 }),
+          ],
+          density: 'comfortable',
+          promoted: null,
+          updatedAt: 0,
+        }),
+        'utf8',
+      );
+
+      const state = wiring.layoutResetDefault();
+
+      const current = state.units.filter((u) => u.cardId === 'cpu-usage' && u.connectionId === 'board-a');
+      expect(current).toHaveLength(1);
+      // **The fresh seed** — not the hand-moved position any more
+      expect(current[0]).toMatchObject({ x: 0, y: 0 });
+      // The other connection keeps its cell
+      expect(state.units.some((u) => u.cardId === 'cpu-usage' && u.connectionId === 'board-b')).toBe(true);
+      // The uninstalled card keeps its cell
+      expect(state.units.some((u) => u.cardId === 'not-installed')).toBe(true);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it('**a kept cell that sits where a default card belongs does not push the default cards away** (it is parked below the default workbench)', () => {
+    const fx = fixtureWithThermal();
+    try {
+      const wiring = wiringForSeed(fx);
+      wiring.refresh();
+      const file = join(fx.base, 'layout.json');
+      writeFileSync(
+        file,
+        JSON.stringify({
+          version: 3,
+          units: [
+            // the current connection: a hand-moved cell (reset must replace it)
+            { cardId: 'cpu-usage', connectionId: 'board-a', x: 7, y: 5, w: 3, h: 2 },
+            // another connection, sitting exactly where the default CPU card belongs
+            { cardId: 'cpu-usage', connectionId: 'board-b', x: 0, y: 0, w: 3, h: 2 },
+            // an uninstalled card, in the way of the second default card
+            { cardId: 'not-installed', connectionId: 'board-a', x: 6, y: 0, w: 2, h: 2 },
+          ],
+          density: 'comfortable',
+          promoted: null,
+          updatedAt: 0,
+        }),
+        'utf8',
+      );
+
+      const state = wiring.layoutResetDefault();
+
+      // **The default positions are the default positions** — whatever else
+      // the file held (the promise of "restore the default layout")
+      const seeded = state.units.filter((u) => u.cardId === 'cpu-usage' && u.connectionId === 'board-a');
+      expect(seeded).toHaveLength(1);
+      expect(seeded[0]).toMatchObject({ x: 0, y: 0, w: 5, h: 3 });
+      // The kept cells are still there — and none of them covers a default card
+      const kept = state.units.filter((u) => u.connectionId === 'board-b' || u.cardId === 'not-installed');
+      expect(kept).toHaveLength(2);
+      for (const cell of kept) {
+        expect(
+          seeded.some(
+            (s) => cell.x < s.x + s.w && s.x < cell.x + cell.w && cell.y < s.y + s.h && s.y < cell.y + cell.h,
+          ),
+        ).toBe(false);
+      }
+    } finally {
+      fx.cleanup();
+    }
+  });
+});
+
+describe('the card wiring · the host tells which readings this board does not provide', () => {
+  it('**list() carries the display name and the unsupported patterns**', () => {
+    const fx = fixtureWithThermal();
+    try {
+      const wiring = wiringForSeed(fx, { pack: () => packOf(['cpu.usage']) });
+      wiring.refresh();
+      const rows = wiring.list();
+      const cpu = rows.find((r) => r.cardId === 'cpu-usage');
+      const thermal = rows.find((r) => r.cardId === 'thermal');
+      expect(cpu?.name).toBe('CPU usage');
+      expect(cpu?.unsupportedTags).toEqual([]);
+      expect(thermal?.name).toBe('Thermal');
+      expect(thermal?.unsupportedTags).toEqual(['temp.soc']);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it('**no board connected → nothing is judged unsupported** (not judged, not guessed)', () => {
+    const fx = fixtureWithThermal();
+    try {
+      const wiring = wiringForSeed(fx, { pack: () => null });
+      wiring.refresh();
+      const thermal = wiring.list().find((r) => r.cardId === 'thermal');
+      expect(thermal?.unsupportedTags).toEqual([]);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it('**degradation() lists every unsupported pattern as not_found** (the whole chain: wiring → session → tags)', async () => {
+    const fx = fixtureWithThermal();
+    try {
+      const wiring = wiringForSeed(fx, { pack: () => packOf(['cpu.usage']) });
+      wiring.refresh();
+      const thermal = wiring.list().find((r) => r.cardId === 'thermal');
+      expect(thermal).toBeDefined();
+      wiring.sessions.open(thermal!.instanceId, 'thermal', 'board-a');
+      const res = await wiring.handleRequest({
+        instanceId: thermal!.instanceId,
+        id: 'r1',
+        // **The card API is `cockpit.degradation()`** ✓ (the host method name ✓)
+        method: 'degradation',
+        args: {},
+      });
+      expect(res.ok).toBe(true);
+      expect(res.value).toEqual([
+        { tag: 'temp.soc', reason: 'not_found', detail: 'the board pack does not provide this tag' },
+      ]);
+    } finally {
+      fx.cleanup();
+    }
+  });
+});
 
 describe('the card wiring · rule 2 (the id is unique worldwide)', () => {
   it('**a second refresh does not judge the card itself as a duplicate**', () => {
@@ -293,6 +591,83 @@ describe('the card wiring · the cells of the work area follow the connection', 
       ).toBe('board-a');
       // → **The position is kept** ✓ (the position is a fact about the card ✓)
       expect(wiring.layoutGet().units[0]).toMatchObject({ x: 2, y: 1, w: 3, h: 2 });
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  /**
+   * **Measured on the real board on 2026-12-06** ✓: the session before ended
+   * while the sampling was on the serial connection of the board ✓ → the next
+   * launch sampled the ADB connection of the same board ✓ → the work area was
+   * **empty** ✗ ("no cards yet" ✗) — although the layout file held every cell
+   * ✓, bound to the connection of the session before ✗.
+   *
+   * → The re-binding starts from `null` in every process ✓ → it only moves
+   *   cells that carry **no** connection ✗ → cells left on a connection stayed
+   *   there for good ✗.
+   * → **The first board a process samples takes the cells of the session
+   *   before** ✓ — the same thing a switch by hand does ✓ (the cells follow
+   *   the connection that is sampled, whatever connection it is ✓).
+   */
+  it('**the cells the session before left on another connection come back with the first board that connects** (measured 2026-12-06 ✓)', () => {
+    const fx = fixture();
+    try {
+      // → The session before: everything sits on the connection it ended on
+      const before = wiringOf(fx, { connectionId: () => 'board-serial' });
+      before.refresh();
+      before.layoutSet({
+        version: 3,
+        units: [{ cardId: 'cpu-usage', connectionId: 'board-serial', x: 0, y: 0, w: 5, h: 3 }],
+        density: 'comfortable',
+        promoted: null,
+        updatedAt: 0,
+      });
+
+      // → The next launch: a new process over the same data directory ✓ and
+      //   another connection of the board ✓
+      let connectionId: string | null = null;
+      const after = wiringOf(fx, { connectionId: () => connectionId });
+      after.refresh();
+      // (the page asks for the cards while nothing is connected yet ✓)
+      after.list();
+      connectionId = 'board-adb';
+      after.list();
+
+      expect(
+        after.layoutGet().units,
+        'the cell follows — otherwise the work area of a returning person is empty',
+      ).toEqual([expect.objectContaining({ cardId: 'cpu-usage', connectionId: 'board-adb', x: 0, y: 0, w: 5, h: 3 })]);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it('**a switch afterwards moves only the cells of the connection that is left** (a cell kept for another connection stays kept)', () => {
+    const fx = fixture();
+    try {
+      let connectionId: string | null = 'board-a';
+      const wiring = wiringOf(fx, { connectionId: () => connectionId });
+      wiring.refresh();
+      wiring.list();
+      wiring.layoutSet({
+        version: 3,
+        units: [
+          { cardId: 'cpu-usage', connectionId: 'board-a', x: 0, y: 0, w: 3, h: 2 },
+          { cardId: 'not-installed', connectionId: 'board-old', x: 0, y: 4, w: 3, h: 2 },
+        ],
+        density: 'comfortable',
+        promoted: null,
+        updatedAt: 0,
+      });
+
+      connectionId = 'board-b';
+      wiring.list();
+
+      expect(wiring.layoutGet().units).toEqual([
+        expect.objectContaining({ cardId: 'cpu-usage', connectionId: 'board-b' }),
+        expect.objectContaining({ cardId: 'not-installed', connectionId: 'board-old' }),
+      ]);
     } finally {
       fx.cleanup();
     }
@@ -421,6 +796,7 @@ describe('the card wiring · the failure of a card reaches the one place that sh
         broadcast: () => undefined,
         currentConnectionId: () => 'board-a',
         permsFor: () => PERMS,
+        packView: () => null,
         storageDir: fx.storageDir,
         layoutFile: join(fx.base, 'layout.json'),
         onError: (p) => seen.push(p),

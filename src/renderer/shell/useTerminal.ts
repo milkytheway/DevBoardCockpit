@@ -4,6 +4,7 @@ import { interpolate, pick, type Locale, type Localised } from './i18n';
 import type { TerminalTab } from './types';
 import type { ReportError } from './data';
 import { envelopeOf } from './error-envelope';
+import { noticeText } from './terminal-notice';
 
 /** The wording of the terminal hook, in both languages. */
 const strings = {
@@ -80,7 +81,8 @@ export function useTerminal(
   useEffect(() => {
     const api = window.cockpit;
     if (!api) return undefined;
-    const offData = api.onTerminalData((sessionId, chunk) => {
+    /** One chunk of the terminal `sessionId`: to its writer, or to the backlog until there is one */
+    const deliver = (sessionId: string, chunk: string): void => {
       const writer = writersRef.current.get(sessionId);
       if (writer) {
         writer(chunk);
@@ -89,7 +91,18 @@ export function useTerminal(
       const pending = pendingRef.current.get(sessionId) ?? [];
       pending.push(chunk);
       pendingRef.current.set(sessionId, pending.slice(-200));
-    });
+    };
+    const offData = api.onTerminalData(deliver);
+    // → **What the host has to say about the link comes by code** ✓ — the
+    //   sentence is written here, in the language of the interface ✓ (the
+    //   host never phrases a sentence of the interface ✓), on its own line ✓.
+    //   A host without the channel (an older one, a test double) is fine ✓.
+    const offNotice =
+      typeof api.onTerminalNotice === 'function'
+        ? api.onTerminalNotice((sessionId, notice) => {
+            deliver(sessionId, `\r\n[${noticeText(notice, localeRef.current)}]\r\n`);
+          })
+        : () => undefined;
     const offExit = api.onTerminalExit((sessionId, exitCode) => {
       const current = localeRef.current;
       logRef.current(
@@ -117,6 +130,7 @@ export function useTerminal(
     });
     return () => {
       offData();
+      offNotice();
       offExit();
     };
   }, []);

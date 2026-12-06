@@ -410,3 +410,76 @@ describe('the terminal · the link died (the failure does not come back as an IP
     expect(() => mgr.write(sessionId, 'x')).toThrow();
   });
 });
+
+/**
+ * **A terminal is not opened on the serial port the runtime is sampling** ✓
+ *
+ * → A serial port carries one thing at a time ✓ (AGENTS.md §6 ✓) → the
+ *   runtime holds COM3 ✓ → the old behaviour opened a second connection on
+ *   the same port ✗ → the open failed with a raw `PORT_BUSY` ✗ **or worse**,
+ *   the two connections interleaved on one wire ✗ → today the person gets
+ *   the refusal **before** anything is opened ✓, with the way out named ✓
+ *   (pause the sampling, or sample over another connection ✓).
+ */
+describe('TerminalManager · a sampled serial connection refuses the terminal', () => {
+  it('**the runtime is sampling this profile → PORT_BUSY with the cause named** (no dead terminal is opened)', async () => {
+    const { conn } = fakeConn({ pty: true });
+    let built = 0;
+    const mgr = new TerminalManager({
+      listProfiles: () => [
+        { id: 'p1', label: 'p1', transport: 'serial', options: { port: 'COM3', pty: true } },
+      ],
+      createConnection: () => {
+        built += 1;
+        return conn as never;
+      },
+      createLog: () => fakeLog().log as never,
+      // → **The runtime is sampling `p1` right now** ✓ (state `running` ✓)
+      isSamplingProfile: (profileId) => profileId === 'p1',
+    });
+
+    await expect(mgr.open('p1')).rejects.toMatchObject({
+      code: 'PORT_BUSY',
+      detail: { profileId: 'p1', cause: 'sampling' },
+    });
+    // → **Nothing was opened** ✓ — no half-opened connection that holds the
+    //   port ✗ (the refusal happens before the connection is built ✓).
+    expect(built).toBe(0);
+  });
+
+  it('**another profile → the terminal opens as usual** (the refusal names one connection, not every terminal)', async () => {
+    const { conn } = fakeConn({ pty: true });
+    const mgr = new TerminalManager({
+      listProfiles: () => [
+        { id: 'p1', label: 'p1', transport: 'serial', options: { port: 'COM3', pty: true } },
+      ],
+      createConnection: () => conn as never,
+      createLog: () => fakeLog().log as never,
+      isSamplingProfile: (profileId) => profileId === 'other-board',
+    });
+
+    await expect(mgr.open('p1')).resolves.toMatchObject({ sessionId: expect.any(String) });
+  });
+
+  it('**not sampling at all (paused / idle) → the terminal opens** (the pause exists exactly for this ✓)', async () => {
+    const { conn } = fakeConn({ pty: true });
+    const mgr = new TerminalManager({
+      listProfiles: () => [
+        { id: 'p1', label: 'p1', transport: 'serial', options: { port: 'COM3', pty: true } },
+      ],
+      createConnection: () => conn as never,
+      createLog: () => fakeLog().log as never,
+      // → **The runtime is paused** ✓ → the hook says "no" ✓ → the port is
+      //   free ✓ (this is the "pause sampling and open the terminal" path ✓).
+      isSamplingProfile: () => false,
+    });
+
+    await expect(mgr.open('p1')).resolves.toMatchObject({ sessionId: expect.any(String) });
+  });
+
+  it('**without the hook (never wired) → the terminal opens as before** (an optional dep changes nothing by itself)', async () => {
+    const { conn } = fakeConn({ pty: true });
+    const mgr = mgrWith(conn);
+    await expect(mgr.open('p1')).resolves.toMatchObject({ sessionId: expect.any(String) });
+  });
+});

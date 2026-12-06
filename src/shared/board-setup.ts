@@ -13,8 +13,18 @@ export interface BoardDetection {
   model: string | null;
   /** The address the board reports about itself ✓ */
   address: string | null;
-  /** The serial ports of this machine ✓ (**which one answers** ✓) */
-  ports: { path: string; answered: boolean }[];
+  /**
+   * The serial ports of this machine ✓ (**which one answers** ✓).
+   *
+   * → `answered` — the console of the board ✓ (it echoed the probe ✓).
+   * → `silent` — the port opened and said nothing ✓ (probably not the
+   *   console ✓).
+   * → `busy` — **the port could not be opened** ✓ — held by this
+   *   application's own sampling/terminal ✓ or by another program ✓ → it is
+   *   **not** "silent" ✓ (the port may be exactly the right one ✓ — the
+   *   honest message is "it is in use", never "the board said nothing" ✗).
+   */
+  ports: { path: string; state: 'answered' | 'silent' | 'busy' }[];
   /** The board pack the detected model belongs to ✓ (`null` = no pack claims it ✓) */
   boardPack: string | null;
   /**

@@ -28,6 +28,20 @@ export interface TagsServiceDeps {
   /** Listens for changes of the readings */
   subscribe: (cb: (r: TagReading) => void) => () => void;
   now: () => number;
+  /**
+   * **The read patterns of this card that the current board pack does not
+   * provide at all** (the pattern level ✓ — `cards/state.ts` `missingTags` ✓).
+   *
+   * → `degradation()` lists them next to the unavailable readings ✓ — "the
+   *   pack does not have this tag" and "the tag cannot be read right now"
+   *   are two different facts ✓ and the card needs both ✓.
+   * → Optional (the tests without a pack leave it out ✓) — and the list is
+   *   **still permission filtered** ✓ below: a card must not learn about a
+   *   tag it has no permission for ✓ (the caller derives the list from the
+   *   card's own `permissions.read` ✓ — the filter keeps that guarantee at
+   *   this layer too ✓, so it cannot be broken by a future caller ✗).
+   */
+  unsupported?: () => string[];
 }
 
 export class TagsService {
@@ -88,9 +102,17 @@ export class TagsService {
      *
      * **Only the ones with permission are listed** — otherwise this table
      * becomes an existence probe channel.
+     *
+     * → Next to the unavailable readings, **every unsupported read pattern**
+     *   is listed ✓ (`reason: 'not_found'` ✓ — the board pack does not
+     *   provide it at all ✓, the pattern level ✓).
+     * → **Permission filtering still applies** ✓ — the unsupported list is
+     *   derived from this card's own `permissions.read` ✓, and it is
+     *   filtered again here ✓ (the guarantee lives at this layer, so a
+     *   caller cannot weaken it ✗).
      */
   degradation(): { tag: string; reason: ReasonCode; detail: string }[] {
-    return this.deps
+    const listed = this.deps
       .readings()
       .filter((r) => permissionCovers(this.perms, r.tag))
       .filter((r) => r.status === 'unavailable' || r.status === 'error')
@@ -99,6 +121,15 @@ export class TagsService {
         reason: r.reason ?? 'device_absent',
         detail: r.detail ?? '',
       }));
+    const unsupported = ((this.deps.unsupported ?? (() => []))())
+      .filter((pattern) => permissionCovers(this.perms, pattern))
+      .filter((pattern) => !listed.some((entry) => entry.tag === pattern))
+      .map((pattern) => ({
+        tag: pattern,
+        reason: 'not_found' as ReasonCode,
+        detail: 'the board pack does not provide this tag',
+      }));
+    return [...listed, ...unsupported];
   }
 
   /** The readings that cannot be seen (the shape is the same as "it was never there") */
