@@ -62,6 +62,12 @@ export interface SpawnOptions {
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** The unified timeout code (device fact G1) — the same constant as in `hal/session.ts` */
 const TIMEOUT_EXIT_CODE = 124;
+/**
+ * How long the streams of an exited child may take to close before the
+ * answer is given without their end (a daemon that inherited them — see
+ * `child.on('exit')` below).
+ */
+const EXIT_GRACE_MS = 1_000;
 
 export function runProcess(
   command: string,
@@ -86,8 +92,37 @@ export function runProcess(
     let timedOut = false;
     let cancelled = false;
     let settled = false;
+    let exitCode: number | null = null;
+    /** Set once the child itself has exited — whether or not its streams have closed */
+    let exited = false;
+    let grace: NodeJS.Timeout | undefined;
+
+    /**
+     * The one way out: every path ends here ✓ (the streams closed ✓ · the
+     * grace after the exit ran out ✓).
+     */
+    const settle = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (grace !== undefined) clearTimeout(grace);
+      opts.signal?.removeEventListener('abort', onAbort);
+      resolve({
+        exitCode: timedOut ? TIMEOUT_EXIT_CODE : exitCode,
+        stdout: Buffer.concat(outChunks).toString('utf8'),
+        stderr: Buffer.concat(errChunks).toString('utf8'),
+        durationMs: Date.now() - startedAt,
+        timedOut,
+        ...(cancelled ? { cancelled: true } : {}),
+        pid: child.pid,
+      });
+    };
 
     const timer = setTimeout(() => {
+      // → **The child is gone already** ✓ → the deadline is behind it ✓ → what
+      //   is still open is held by a daemon ✓, and "the command did not answer
+      //   in time" would be a lie ✓ (the grace after the exit answers ✓).
+      if (exited) return;
       timedOut = true;
       child.kill();
     }, timeoutMs);
@@ -132,25 +167,33 @@ export function runProcess(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (grace !== undefined) clearTimeout(grace);
       opts.signal?.removeEventListener('abort', onAbort);
       reject(err);
     });
 
-    child.on('close', (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      opts.signal?.removeEventListener('abort', onAbort);
-      resolve({
-        exitCode: timedOut ? TIMEOUT_EXIT_CODE : code,
-        stdout: Buffer.concat(outChunks).toString('utf8'),
-        stderr: Buffer.concat(errChunks).toString('utf8'),
-        durationMs: Date.now() - startedAt,
-        timedOut,
-        ...(cancelled ? { cancelled: true } : {}),
-        pid: child.pid,
-      });
+    /**
+     * **The child has exited** ✓ → the streams normally close right after ✓
+     * (then `close` answers ✓).
+     *
+     * → A daemon the child started may keep them open ✗: the first
+     *   `adb devices` on a machine where no adb server runs yet makes the
+     *   client start the server, the server inherits the pipes of the client
+     *   and the client exits — and the pipes stay open as long as the server
+     *   lives ✗. Waiting for them for ever meant the first connection of a
+     *   first-time user never answered ✗ (found on 2026-12-06: the CI timed
+     *   out, and it was reproduced here with the adb server stopped).
+     * → So once the child is gone, the streams get a short grace ✓ and then
+     *   the answer is given with what was read ✓ — the output of the child
+     *   itself was written before it exited ✓.
+     */
+    child.on('exit', (code) => {
+      exited = true;
+      exitCode = code;
+      grace = setTimeout(settle, EXIT_GRACE_MS);
     });
+
+    child.on('close', () => settle());
 
     if (opts.input !== undefined) {
       child.stdin?.end(opts.input);

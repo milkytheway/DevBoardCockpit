@@ -7,8 +7,10 @@ import {
   bundledAdbCandidates,
   commonAdbCandidates,
   resolveAdbPath,
+  serverEnsurerOf,
   type AdbProbe,
 } from '../../src/main/util/adb-locate';
+import { ensureAdbServer } from '../../src/main/util/adb-server';
 import type { Settings } from '../../src/main/util/settings';
 
 /**
@@ -284,5 +286,131 @@ describe('the resolver of the adb · the candidates', () => {
     expect(bundledAdbCandidates('/opt/app/resources/platform-tools')).toEqual([
       join('/opt/app/resources/platform-tools', 'adb.exe'),
     ]);
+  });
+});
+
+/**
+ * **The adb that won gets its server first.**
+ *
+ * → Found on 2026-12-06 while releasing 0.2.0: on a machine where no adb
+ *   server runs yet (every fresh installation), the first adb command makes
+ *   the client start the server — and the runner that waits for the pipes of
+ *   the client never hears the end ✗ → the first connection never answered ✗.
+ * → So the resolution **starts the server itself** ✓ (`adb start-server`
+ *   through a child that holds no pipe ✓) → the commands that follow find a
+ *   server that is already there ✓.
+ */
+describe('the resolver of the adb · the server comes first', () => {
+  const created: string[] = [];
+  const savedEnv: Record<string, string | undefined> = {};
+  const ENV_KEYS = ['USERPROFILE', 'LOCALAPPDATA'] as const;
+
+  beforeEach(() => {
+    for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      const previous = savedEnv[key];
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
+    for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function tempDir(prefix: string): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    created.push(dir);
+    return dir;
+  }
+
+  function settingsWith(adb: string | null): Settings {
+    return {
+      hostTools: { adb },
+      app: { name: 'DevBoardCockpit', dataDirName: 'DevBoardCockpit' },
+    };
+  }
+
+  function probeWhere(runnable: string[]): AdbProbe {
+    return async (path) =>
+      runnable.includes(path)
+        ? { ok: true, output: 'Android Debug Bridge version 1.0.41' }
+        : { ok: false, output: `${path}: this program cannot be run` };
+  }
+
+  /** A home directory with an adb in it that does not run, and no other candidate */
+  function homeWithBrokenAdb(): { home: string; local: string; configured: string } {
+    const home = tempDir('cockpit-adb-home-');
+    const local = tempDir('cockpit-adb-local-');
+    process.env['USERPROFILE'] = home;
+    process.env['LOCALAPPDATA'] = local;
+    const configured = join(home, 'adb.exe');
+    writeFileSync(configured, '');
+    return { home, local, configured };
+  }
+
+  it('the adb that won gets its server started — once, and for the path that won (not for the one that was rejected)', async () => {
+    const { configured } = homeWithBrokenAdb();
+    const bundled = tempDir('cockpit-adb-bundled-');
+    const bundledAdb = join(bundled, 'adb.exe');
+    writeFileSync(bundledAdb, '');
+    const ensured: string[] = [];
+
+    const resolution = await resolveAdbPath(settingsWith(configured), {
+      bundledDir: bundled,
+      probe: probeWhere([bundledAdb]),
+      ensureServer: async (adbPath) => {
+        ensured.push(adbPath);
+      },
+    });
+
+    expect(resolution.path).toBe(bundledAdb);
+    expect(ensured).toEqual([bundledAdb]);
+  });
+
+  it('nothing that runs → no server is started', async () => {
+    const { configured } = homeWithBrokenAdb();
+    const bundled = tempDir('cockpit-adb-bundled-');
+    const ensured: string[] = [];
+
+    const resolution = await resolveAdbPath(settingsWith(configured), {
+      bundledDir: bundled,
+      probe: probeWhere([]),
+      ensureServer: async (adbPath) => {
+        ensured.push(adbPath);
+      },
+    });
+
+    expect(resolution.usable).toBe(false);
+    expect(ensured).toEqual([]);
+  });
+
+  it('a server that does not start is not an error of the resolution (the command that needs it says it)', async () => {
+    const { configured } = homeWithBrokenAdb();
+    const bundled = tempDir('cockpit-adb-bundled-');
+    const bundledAdb = join(bundled, 'adb.exe');
+    writeFileSync(bundledAdb, '');
+
+    const resolution = await resolveAdbPath(settingsWith(configured), {
+      bundledDir: bundled,
+      probe: probeWhere([bundledAdb]),
+      ensureServer: async () => {
+        throw new Error('spawn adb ENOENT');
+      },
+    });
+
+    expect(resolution.usable).toBe(true);
+    expect(resolution.path).toBe(bundledAdb);
+  });
+
+  it('the real probe gets the real start; a probe that is injected starts no server unless it asks for one', () => {
+    const probe: AdbProbe = async () => ({ ok: true });
+    // → **The product really starts the server** ✓ (not only the tests that hand one in ✓).
+    expect(serverEnsurerOf({})).toBe(ensureAdbServer);
+    // → **A test double may not start a daemon on the machine that runs the tests** ✓.
+    expect(serverEnsurerOf({ probe })).toBeUndefined();
+    const given = async (): Promise<void> => {};
+    expect(serverEnsurerOf({ probe, ensureServer: given })).toBe(given);
+    expect(serverEnsurerOf({ ensureServer: given })).toBe(given);
   });
 });

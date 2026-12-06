@@ -18,6 +18,9 @@
     "src/shared/**/*",
     "tests/unit/**/*",
     "tests/integration/**/*",
+    // The one file of the end-to-end harness a unit test reaches (the rest
+    // needs the DOM types of a page, which this project does not carry)
+    "tests/e2e/close-app.ts",
     "electron.vite.config.ts",
     "vitest.config.ts",
     "scripts/**/*.ts"

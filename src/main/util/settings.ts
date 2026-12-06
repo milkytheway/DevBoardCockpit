@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveAdbPath as resolveAdbLocation } from './adb-locate';
-import type { AdbProbe, AdbResolution } from './adb-locate';
+import type { AdbResolveOptions, AdbResolution } from './adb-locate';
 
 /**
  * Host settings.
@@ -108,11 +108,12 @@ export function loadSettings(settingsPath: string): Settings {
  *
  * @param settings the host settings — `hostTools.adb` is the configured path
  * @param opts `bundledDir` = the directory of the bundled platform-tools ·
- *   `probe` = the probe (the default one runs `adb version` ✓)
+ *   `probe` = the probe (the default one runs `adb version` ✓) ·
+ *   `ensureServer` = the server start (the default one runs `adb start-server` ✓)
  */
 export async function resolveAdbPath(
   settings: Settings,
-  opts: { bundledDir?: string; probe?: AdbProbe } = {},
+  opts: AdbResolveOptions = {},
 ): Promise<AdbResolution> {
   return resolveAdbLocation(settings, opts);
 }
@@ -126,5 +127,7 @@ export type {
   AdbProbe,
   AdbProbeResult,
   AdbResolution,
+  AdbResolveOptions,
+  AdbServerEnsurer,
   AdbSource,
 } from './adb-locate';

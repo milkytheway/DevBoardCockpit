@@ -4107,6 +4107,118 @@ const MUTATIONS = [
         '.secondary__label-row { // mutation: one line, the label gives way\n  display: flex;',
       ),
   },
+  // ── The first adb command of a fresh machine (found on 2026-12-06 while
+  //    releasing 0.2.0: the CI timed out; reproduced here with the adb server
+  //    stopped) — the client starts the server, the server keeps the pipes of
+  //    the client, and the runner that waits for the pipes never hears the end ──
+  {
+    name: 'M363 the runner **answers once the child has exited** even when a daemon kept its pipes (✓ — the answer waited for the life of the daemon ✗)',
+    file: 'src/main/util/spawn.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/spawn.test.ts'],
+    expect: 'a grandchild that kept the pipes open does not hold the answer back once the child has exited',
+    apply: (s) =>
+      replace(
+        s,
+        '      grace = setTimeout(settle, EXIT_GRACE_MS);',
+        '      // mutation: the answer waits for the pipes',
+      ),
+  },
+  {
+    name: 'M364 the adb server is started **through a child that holds no pipe** (✓ — a pipe is inherited by the daemon and waited for ✗)',
+    file: 'src/main/util/adb-server.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/adb-server.test.ts'],
+    expect: 'starts the server through a child that holds no pipe, hidden, once it has exited',
+    apply: (s) =>
+      replace(
+        s,
+        "child = spawnFn(adbPath, ['start-server'], { stdio: 'ignore', windowsHide: true });",
+        "child = spawnFn(adbPath, ['start-server'], { stdio: 'pipe', windowsHide: true }); // mutation: the daemon inherits the pipes",
+      ),
+  },
+  {
+    name: 'M365 the server is started **once per adb, not once per command** (✓ — every command paid for a start ✗)',
+    file: 'src/main/util/adb-server.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/adb-server.test.ts'],
+    expect: 'the server is started once per adb (not once per command)',
+    apply: (s) =>
+      replace(
+        s,
+        '  if (pending === undefined) {',
+        '  if (true) { // mutation: once per command',
+      ),
+  },
+  {
+    name: 'M366 the resolver **starts the server of the adb that won** (✓ — the first command of a fresh machine started it itself, and hung ✗)',
+    file: 'src/main/util/adb-locate.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/adb-locate.test.ts'],
+    expect: 'the adb that won gets its server started',
+    apply: (s) =>
+      replace(
+        s,
+        '  const ensureServer = serverEnsurerOf(opts);',
+        '  const ensureServer = undefined; // mutation: no server is started',
+      ),
+  },
+  {
+    name: 'M367 the real probe **gets the real start** (✓ — only the tests that hand one in started a server ✗)',
+    file: 'src/main/util/adb-locate.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/adb-locate.test.ts'],
+    expect: 'the real probe gets the real start',
+    apply: (s) =>
+      replace(
+        s,
+        '  return opts.probe === undefined ? ensureAdbServer : undefined;',
+        '  return undefined; // mutation: the real probe starts nothing',
+      ),
+  },
+  {
+    name: 'M368 a probe that is injected **starts no daemon on the machine that runs the tests** (✓ — every test with a double started a server ✗)',
+    file: 'src/main/util/adb-locate.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/adb-locate.test.ts'],
+    expect: 'the real probe gets the real start',
+    apply: (s) =>
+      replace(
+        s,
+        '  return opts.probe === undefined ? ensureAdbServer : undefined;',
+        '  return ensureAdbServer; // mutation: a test double starts a daemon',
+      ),
+  },
+  {
+    name: 'M369 the harness **waits for the process of the application, not for its pipes** (✓ — the adb daemon kept the pipes of Playwright open, and a test that had passed timed out while closing ✗)',
+    file: 'tests/e2e/close-app.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/e2e-harness.test.ts'],
+    expect: 'a daemon that kept the pipes of the application open does not hold the close back',
+    apply: (s) =>
+      replace(
+        s,
+        '    for (const stream of proc.stdio) stream?.destroy();',
+        '    // mutation: the pipes are waited for',
+      ),
+  },
+  {
+    name: 'M370 the harness **gives the pipes their grace** before it lets them go (✓ — released at once, the last words of the application were cut ✗)',
+    file: 'tests/e2e/close-app.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/e2e-harness.test.ts'],
+    expect: 'pipes that close by themselves within the grace are not forced',
+    apply: (s) =>
+      replace(
+        s,
+        '  if (await settlesWithin(pipesClosed, PIPE_GRACE_MS)) return { pipesReleased: false };',
+        '  // mutation: no grace',
+      ),
+  },
+  {
+    name: 'M371 a child that **exited before the deadline** is not reported as timed out (✓ — a daemon that kept the pipes open past it turned a real answer into the code 124 ✗)',
+    file: 'src/main/util/spawn.ts',
+    check: ['npx', 'vitest', 'run', 'tests/unit/spawn.test.ts'],
+    expect: 'a child that exited before the deadline is not reported as timed out',
+    apply: (s) =>
+      replace(
+        s,
+        '      if (exited) return;',
+        '      // mutation: the deadline counts the daemon too',
+      ),
+  },
 ];
 
 /** One replacement. It throws when the original text is not there — a mutation that does not apply is itself a failed guard */

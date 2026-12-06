@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { ensureAdbServer } from './adb-server';
 import { runProcess } from './spawn';
 import type { ErrorDetail } from '../../shared/errors';
 import type { Settings } from './settings';
@@ -86,6 +87,16 @@ export interface AdbProbeResult {
  *   test that needs the hardware is a test that cannot run in CI ✗).
  */
 export type AdbProbe = (path: string) => Promise<AdbProbeResult>;
+
+/** Starts the server of the adb that won (the default one runs `adb start-server`) */
+export type AdbServerEnsurer = (adbPath: string) => Promise<void>;
+
+/** What the resolver may be given: the directory of the bundled copy · a probe · a server start */
+export interface AdbResolveOptions {
+  bundledDir?: string;
+  probe?: AdbProbe;
+  ensureServer?: AdbServerEnsurer;
+}
 
 /** The deadline of the probe (a probe that hangs must not hold the chain) */
 const PROBE_TIMEOUT_MS = 5_000;
@@ -271,18 +282,50 @@ async function judge(
  *
  * @param settings the host settings — `hostTools.adb` is the configured path
  * @param opts `bundledDir` = the directory of the bundled platform-tools ·
- *   `probe` = the probe (the default one runs `adb version` ✓)
+ *   `probe` = the probe (the default one runs `adb version` ✓) ·
+ *   `ensureServer` = the server start (the default one runs `adb start-server` ✓)
  */
 export async function resolveAdbPath(
   settings: Settings,
-  opts: { bundledDir?: string; probe?: AdbProbe } = {},
+  opts: AdbResolveOptions = {},
 ): Promise<AdbResolution> {
   const cached = opts.probe === undefined ? resolutionCache.get(cacheKey(settings, opts)) : undefined;
   if (cached !== undefined) return cached;
 
   const resolution = await walkTheChain(settings, opts);
+  // → **The server is started before the resolution is remembered** ✓ → a
+  //   resolution that comes from the cache has had its server started ✓.
+  const ensureServer = serverEnsurerOf(opts);
+  if (resolution.usable && ensureServer !== undefined) {
+    try {
+      await ensureServer(resolution.path);
+    } catch {
+      // → Best effort ✓: a server that does not start is reported by the
+      //   command that needs it ✓ — it does not turn an adb that runs into
+      //   one that does not ✗.
+    }
+  }
   if (opts.probe === undefined) resolutionCache.set(cacheKey(settings, opts), resolution);
   return resolution;
+}
+
+/**
+ * What starts the server of the adb that won.
+ *
+ * → Found on 2026-12-06 while releasing 0.2.0: on a machine where no adb
+ *   server runs yet (every fresh installation), the first adb command makes
+ *   the client start the server ✓ — and the server inherits the pipes of the
+ *   client ✓ → the runner that waits for the pipes of the client never hears
+ *   the end ✗ → the first connection never answered ✗.
+ * → So **the real probe comes with the real start** ✓ (`ensureAdbServer` ✓ →
+ *   `adb start-server` through a child that holds no pipe ✓).
+ * → **A probe that is injected is a test double** ✓ → it starts no server
+ *   unless the test hands one in ✓ (a double may not start a daemon on the
+ *   machine that runs the tests ✗).
+ */
+export function serverEnsurerOf(opts: AdbResolveOptions = {}): AdbServerEnsurer | undefined {
+  if (opts.ensureServer !== undefined) return opts.ensureServer;
+  return opts.probe === undefined ? ensureAdbServer : undefined;
 }
 
 /**
@@ -299,7 +342,7 @@ function cacheKey(settings: Settings, opts: { bundledDir?: string }): string {
 /** The chain itself — the walk from the first hop to the last one */
 async function walkTheChain(
   settings: Settings,
-  opts: { bundledDir?: string; probe?: AdbProbe },
+  opts: AdbResolveOptions,
 ): Promise<AdbResolution> {
   const probe = opts.probe ?? defaultProbe;
   const chain: AdbChainEntry[] = [];

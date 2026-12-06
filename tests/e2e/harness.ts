@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { closeApp } from './close-app';
 
 /**
  * The harness that runs the tests in a real Electron.
@@ -207,7 +208,10 @@ export async function launchApp(
     window,
     userDataDir,
     close: async () => {
-      await app.close().catch(() => undefined);
+      // → **The process is waited for, not the pipes** ✓ — the adb daemon
+      //   the application starts on a machine that had none keeps them open
+      //   (`./close-app.ts` ✓).
+      await closeApp(app);
       // Xvfb is not killed — the whole test process shares it (see the comment
       // of `ensureDisplay`)
       void xvfb;
