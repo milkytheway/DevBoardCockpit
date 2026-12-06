@@ -15,6 +15,13 @@ import { isEnvProblem } from '../../scripts/mutation-env.mjs';
  *   sentence of that script say "failed to load" → the runner read the
  *   quoted source as "the suite did not run" and refused to judge the guard.
  *   **An assertion that quotes the product says nothing about the run.**
+ * → Found again on the runner of CI #16 the same day, in a form the filter
+ *   of the diff lines did not catch: a sentence of the product reached the
+ *   detector outside a `+`/`-` line. **The verdict is the summary line, not
+ *   the sentences of the output**: a suite that ran announces a "Tests"
+ *   summary with numbers in it; a suite that did not run has no such line —
+ *   no sentence of the output can take that decision away from the summary,
+ *   and no missing sentence can fake it.
  */
 
 /** A test file that could not be loaded, as vitest prints it */
@@ -57,15 +64,30 @@ describe('isEnvProblem', () => {
     expect(isEnvProblem(ASSERTION_QUOTING_SOURCE)).toBe(false);
   });
 
-  it('the lines of the diff are left out with their colour codes too', () => {
+  it('a sentence of the product outside a diff line (as on the runner of CI #16) is still not one — the summary ran', () => {
+    const out = [
+      ' × a resource that failed to load is reported 2ms',
+      ' Test Files  1 failed (1)',
+      '      Tests  1 failed | 5 passed (6)',
+    ].join('\n');
+    expect(isEnvProblem(out)).toBe(false);
+  });
+
+  it('an assertion and its diff, coloured, do not hide that the suite ran', () => {
     const coloured = [
       '\u001b[31m\u001b[1mAssertionError\u001b[22m\u001b[39m: expected x to contain y',
       '\u001b[32m-\u001b[39m Expected',
       '\u001b[32m+\u001b[39m Received',
       '\u001b[32m+\u001b[39m     // A resource that failed to load\u001b[39m',
       '\u001b[32m+\u001b[39m       reportUncaught(\u001b[32m"uncaught: resource failed to load"\u001b[39m);\u001b[39m',
+      ' Test Files  1 failed (1)',
+      '      Tests  1 failed (1)',
     ].join('\n');
     expect(isEnvProblem(coloured)).toBe(false);
+  });
+
+  it('an output that stops before the summary is an environment problem (the run never got to its verdict)', () => {
+    expect(isEnvProblem(' FAIL  tests/unit/x.test.ts > some test\nError: something exploded mid-run')).toBe(true);
   });
 
   it('a suite that did not run is still recognised when an assertion is quoted above it', () => {

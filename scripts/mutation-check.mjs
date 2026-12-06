@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 // → **"The suite did not run" is told apart from "a test turned red" there**
 //   (it is a pure function ✓ → it has its own unit test ✓; an assertion that
 //   quotes the product does not count — found on 2026-12-06 with M55).
-import { isEnvProblem } from './mutation-env.mjs';
+import { envProblemSentence, isEnvProblem } from './mutation-env.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -4259,7 +4259,12 @@ let envProblems = 0;
  * a guard really has failed, it can be read as an environment problem just as
  * easily. **Both directions deceive.**
  *
- * The criterion itself is `isEnvProblem` (`./mutation-env.mjs` ✓).
+ * The criterion itself is `isEnvProblem` (`./mutation-env.mjs` ✓): the
+ * verdict is the **summary line** of vitest — a suite that ran announces a
+ * `Tests` summary with numbers in it, and no sentence of its output (a
+ * comment or a log sentence of the product that an assertion quotes) can
+ * say otherwise. Found in this shape twice on 2026-12-06: on this machine
+ * inside the diff of the M55 assertion, on the runner of CI #16 outside it.
  */
 
 /**
@@ -4468,7 +4473,9 @@ for (const m of selected) {
     console.log(`✗ ${m.name}: the tests are **still all green** after the break — this test is a sham`);
     fail += 1;
   } else if (isEnvProblem(result.out)) {
-    console.log(`⚠ ${m.name}: **the suite did not run** (an environment problem, not a failed guard)`);
+    const why = envProblemSentence(result.out);
+    console.log(`⚠ ${m.name}: **the suite did not run** (no "Tests" summary — an environment problem, not a failed guard)`);
+    if (why !== '') console.log(`    the output says: ${why}`);
     console.log('    A common cause: the architecture of a native module does not match the current platform (node_modules was carried over from another system).');
     console.log('    This one **cannot be judged** — fix the environment and run it again.');
     envProblems += 1;
