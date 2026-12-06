@@ -4191,8 +4191,8 @@ const MUTATIONS = [
     apply: (s) =>
       replace(
         s,
-        '    for (const stream of proc.stdio) stream?.destroy();',
-        '    // mutation: the pipes are waited for',
+        '  for (const stream of proc.stdio) stream?.destroy();',
+        '  // mutation: the pipes are waited for',
       ),
   },
   {
